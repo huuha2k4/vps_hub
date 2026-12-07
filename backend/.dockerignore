@@ -1,0 +1,8 @@
+node_modules
+dist
+test
+src/generated/prisma
+.env*
+.db-audit
+.test-db
+.vercel

@@ -1,0 +1,19 @@
+# Triển khai Vercel
+
+Dùng hai Vercel project cùng monorepo, lần lượt trỏ Project Root tới `backend` và `frontend`. Backend dùng Node 24 và thiết lập Function region `sin1` trong `backend/vercel.json`. Handler tạo Express adapter từ Nest AppModule chung, tái sử dụng app và không gọi `listen`. [Vercel project configuration](https://vercel.com/docs/project-configuration/vercel-json)
+
+## Backend
+
+- Cài bằng `npm ci && npm run prisma:generate` và build bằng `npm run build`.
+- Dùng `NODEJS_HELPERS=0` để Express xử lý JSON stream và áp dụng giới hạn 16 KiB. Cấu hình build có sẵn trong `backend/vercel.json`. [Advanced Node.js Usage](https://vercel.com/docs/functions/runtimes/node-js/advanced-node-configuration)
+- Cấu hình `NODE_ENV=production`, `DATABASE_URL` pooled, `JWT_ACCESS_SECRET`, Redis REST credentials và `FRONTEND_URL` và `CORS_ORIGINS` là URL HTTPS chính xác. Dùng namespace Redis riêng cho preview và production.
+- Dùng `DIRECT_URL` cho Prisma CLI trên máy quản trị. Đọc trạng thái đối chiếu Neon trong [DATABASE.md](DATABASE.md) trước khi liên kết runtime với production.
+- Preview dùng PostgreSQL branch riêng và Redis namespace riêng. Bật Swagger cho preview nếu cần và giới hạn truy cập theo thiết lập Vercel.
+
+## Frontend
+
+- Chọn Vite preset và output directory `dist`. `frontend/vercel.json` cấu hình fallback SPA.
+- Đặt `VITE_API_URL` là URL HTTPS của API có hậu tố `/api`. Ưu tiên `vps.hacore.dev` cho frontend và một subdomain API cùng site, hoặc proxy API dưới cùng origin và dùng `VITE_API_URL=/api`.
+- Với reverse proxy cùng origin, thêm rewrite API trước SPA fallback. Duy trì cookie path `/api/auth`.
+
+Kiểm tra preview bằng `GET /api/health`, CORS preflight, cookie Secure/HttpOnly, refresh cùng browser và deep link frontend. Smoke test của repository gọi handler đã compile trực tiếp trên HTTP server Node cục bộ.

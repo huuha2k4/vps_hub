@@ -1,0 +1,16 @@
+# Bàn giao Antigravity Phase 2 và 2.2
+
+Backend phát hành contract ở `http://localhost:3002/api`. Frontend dùng JWT và quy trình refresh Phase 1. Server API có 12 route, phân trang, payload, response và từng mã lỗi ở [Server API](SERVER_API.md). Tích hợp đầy đủ action/result ở [Agent API](AGENT_API.md).
+
+Frontend tiếp tục POST refresh và đọc task/result bằng HTTPS trên các route hiện có. Màn hình chi tiết Server và Agent có thể nhận `connectionSource: "MQTT"` khi Backend tra broker. `ONLINE` chỉ cho biết phiên MQTT đang kết nối, `UNKNOWN` báo broker chưa xác nhận được. Danh sách dùng ảnh chụp từ dữ liệu VPSHub/Redis, nên có thể khác chi tiết. Dùng thời điểm metrics hoặc kết quả task để biểu thị dữ liệu VPS được quan sát gần nhất. Frontend không cần MQTT SDK, API key hay credential của broker. Xem [kiến trúc Phase 2.2](AGENT_ARCHITECTURE.md).
+
+Thao tác Frontend giữ nguyên khi bật profile MQTT Cloud single-owner. Presence có thể đến từ broker qua Backend. Backend production đóng đăng ký công khai; chủ sở hữu dùng tài khoản đã được cấp. [MQTT Cloud single-owner](MQTT_SINGLE_OWNER.md)
+
+1. Người dùng gửi `POST /servers` với `{name,description?,provider?}`. Hiển thị server `PENDING` và hướng dẫn chạy script sau khi SSH. Response có `enrollment.registrationToken`, `expiresAt` và `installCommand`. Hiển thị token một lần, lưu ngoài localStorage và loại khỏi telemetry.
+2. Người dùng nhập token vào prompt ẩn của installer. Token hợp lệ 15 phút. `POST /servers/:id/registration-token` cấp mã mới và vô hiệu hóa mã cũ. `installCommand:null` nghĩa là môi trường Backend chưa cấu hình URL installer.
+3. Refetch `GET /servers/:id` và `GET /servers/:id/agent`. Sau đăng ký, Backend xếp một `SYSTEM_INFO`. Ưu tiên field `connectionStatus`, gồm `ONLINE`, `OFFLINE`, `PENDING`, `DISABLED` và `UNKNOWN` khi thiếu presence hoặc Redis gián đoạn. Field `status` vẫn giữ enum Phase 2. `last_seen_at` dùng thời điểm presence khi có, hoặc lần ghi cuối trong PostgreSQL. VPS `DISABLED` vẫn hiển thị để đọc lịch sử.
+4. Khi người dùng nhấn refresh hoặc mở chi tiết có snapshot cũ, gửi `POST /servers/:id/refresh` với `{action:"GET_METRICS"}` hoặc action khác. HTTP 202 xác nhận đã xếp hàng. Các yêu cầu cùng action đang mở trả cùng task ID. Đọc `GET /servers/:id/tasks/:taskId` với khoảng chờ tăng dần và dừng khi trang ẩn hoặc task kết thúc. Lần poll đầu của Agent rảnh trong chế độ Redis có thể mất khoảng 4 phút 24 giây, chưa tính gián đoạn mạng. Backend không có kênh đánh thức Agent đang ngủ.
+5. Sau `SUCCESS` của `GET_METRICS`, đọc snapshot từ `GET /servers/:id/metrics`. `null` nghĩa là chưa có snapshot. Hiển thị `collectedAt` hoặc `collected_at` với API Phase 2. Các giá trị lớn trong server và metrics là chuỗi số. Với action khác, đọc `task.result`. Dashboard chỉ đọc snapshot hiện có.
+6. Hỗ trợ thu hồi Agent bằng `POST /servers/:id/agent/revoke` và vô hiệu hóa VPS bằng `DELETE /servers/:id`. Cả hai giữ lịch sử tác vụ. Reload danh sách và giao diện trạng thái sau thao tác.
+
+Chạy contract viết dữ liệu với PostgreSQL cô lập. Phase 2 chưa publish installer hoặc binary lên release host và chưa deploy production. Hướng dẫn và trust material cho installer được quản trị riêng theo [Cài đặt Agent](AGENT_INSTALL.md).

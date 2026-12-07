@@ -1,0 +1,60 @@
+name: vpshub
+
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: vpshub_dev
+      POSTGRES_USER: vpshub_dev
+      POSTGRES_PASSWORD: vpshub_local_only
+    volumes:
+      - database-data:/var/lib/postgresql/data
+      - ./backend/prisma/migrations/0_baseline/migration.sql:/docker-entrypoint-initdb.d/00-baseline.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "vpshub_dev", "-d", "vpshub_dev"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: ./backend
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: "3002"
+      DATABASE_URL: postgresql://vpshub_dev:vpshub_local_only@database:5432/vpshub_dev
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Pass --env-file backend/.env with JWT_ACCESS_SECRET set}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      FRONTEND_URL: http://localhost:5175
+      CORS_ORIGINS: http://localhost:5175
+      REDIS_REST_URL: ${REDIS_REST_URL:-}
+      REDIS_REST_TOKEN: ${REDIS_REST_TOKEN:-}
+      RATE_LIMIT_NAMESPACE: ${RATE_LIMIT_NAMESPACE:-vpshub:compose}
+      AGENT_TRANSPORT: ${AGENT_TRANSPORT:-auto}
+      AGENT_IDLE_POLL_SECONDS: ${AGENT_IDLE_POLL_SECONDS:-240}
+      AGENT_AUTH_CACHE_SECONDS: ${AGENT_AUTH_CACHE_SECONDS:-1800}
+      AGENT_RECONCILE_SECONDS: ${AGENT_RECONCILE_SECONDS:-900}
+      SWAGGER_ENABLED: "true"
+    ports:
+      - "127.0.0.1:3002:3002"
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/api/health').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  frontend:
+    build: ./frontend
+    environment:
+      VITE_API_URL: http://localhost:3002/api
+    ports:
+      - "127.0.0.1:5175:5175"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  database-data:

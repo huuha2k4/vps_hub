@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "build": { "env": { "NODEJS_HELPERS": "0" } },
+  "installCommand": "npm ci && npm run prisma:generate",
+  "buildCommand": "npm run build",
+  "regions": ["sin1"],
+  "rewrites": [{ "source": "/api/:path+", "destination": "/api/index?__hacore_path=:path" }]
+}

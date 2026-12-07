@@ -1,0 +1,209 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  previewFeatures     = ["partialIndexes"]
+  importFileExtension = ""
+  moduleFormat        = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
+model User {
+  id           String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email        String         @db.VarChar(255)
+  username     String         @db.VarChar(100)
+  passwordHash String         @map("password_hash")
+  fullName     String?        @map("full_name") @db.VarChar(255)
+  avatar_url   String?
+  role         String         @default("USER") @db.VarChar(20)
+  status       String         @default("ACTIVE") @db.VarChar(20)
+  lastLoginAt  DateTime?      @map("last_login_at") @db.Timestamptz(6)
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime       @default(now()) @map("updated_at") @db.Timestamptz(6)
+  agent_tasks  agent_tasks[]
+  auditLogs    AuditLog[]
+  sessions     RefreshToken[]
+  servers      servers[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  tokenHash   String    @unique @map("token_hash")
+  device_name String?   @db.VarChar(255)
+  ipAddress   String?   @map("ip_address") @db.Inet
+  userAgent   String?   @map("user_agent")
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([expiresAt], map: "idx_refresh_tokens_expires_at")
+  @@index([userId], map: "idx_refresh_tokens_user_id")
+  @@map("refresh_tokens")
+}
+
+model AuditLog {
+  id            String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String?      @map("user_id") @db.Uuid
+  server_id     String?      @db.Uuid
+  task_id       String?      @db.Uuid
+  actor_type    String       @default("USER") @db.VarChar(20)
+  action        String       @db.VarChar(100)
+  resource_type String?      @db.VarChar(100)
+  resource_id   String?      @db.VarChar(255)
+  details       Json         @default("{}")
+  ip_address    String?      @db.Inet
+  user_agent    String?
+  status        String       @default("SUCCESS") @db.VarChar(20)
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  servers       servers?     @relation(fields: [server_id], references: [id], onUpdate: NoAction)
+  agent_tasks   agent_tasks? @relation(fields: [task_id], references: [id], onUpdate: NoAction)
+  user          User?        @relation(fields: [userId], references: [id], onUpdate: NoAction)
+
+  @@index([action], map: "idx_audit_logs_action")
+  @@index([createdAt(sort: Desc)], map: "idx_audit_logs_created_at")
+  @@index([server_id], map: "idx_audit_logs_server_id")
+  @@index([task_id], map: "idx_audit_logs_task_id")
+  @@index([userId], map: "idx_audit_logs_user_id")
+  @@map("audit_logs")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model agent_registration_tokens {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  server_id  String    @db.Uuid
+  token_hash String    @unique
+  expires_at DateTime  @db.Timestamptz(6)
+  used_at    DateTime? @db.Timestamptz(6)
+  revoked_at DateTime? @db.Timestamptz(6)
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+  servers    servers   @relation(fields: [server_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([expires_at], map: "idx_registration_tokens_expires_at")
+  @@index([server_id], map: "idx_registration_tokens_server_id")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model agent_tasks {
+  id                                                  String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  server_id                                           String     @db.Uuid
+  agent_id                                            String?    @db.Uuid
+  requested_by                                        String     @db.Uuid
+  action                                              String     @db.VarChar(100)
+  payload                                             Json       @default("{}")
+  result                                              Json?
+  status                                              String     @default("PENDING") @db.VarChar(20)
+  priority                                            Int        @default(0)
+  error_message                                       String?
+  exit_code                                           Int?
+  idempotency_key                                     String     @default(dbgenerated("(gen_random_uuid())::text")) @db.VarChar(255)
+  attempt_count                                       Int        @default(0)
+  max_attempts                                        Int        @default(1)
+  timeout_seconds                                     Int        @default(60)
+  lease_token                                         String?    @db.Uuid
+  lease_expires_at                                    DateTime?  @db.Timestamptz(6)
+  created_at                                          DateTime   @default(now()) @db.Timestamptz(6)
+  started_at                                          DateTime?  @db.Timestamptz(6)
+  completed_at                                        DateTime?  @db.Timestamptz(6)
+  updated_at                                          DateTime   @default(now()) @db.Timestamptz(6)
+  agents                                              agents?    @relation(fields: [agent_id, server_id], references: [id, server_id], onUpdate: NoAction)
+  users                                               User       @relation(fields: [requested_by], references: [id], onUpdate: NoAction)
+  servers_agent_tasks_server_idToservers              servers    @relation("agent_tasks_server_idToservers", fields: [server_id], references: [id], onUpdate: NoAction)
+  servers_agent_tasks_server_id_requested_byToservers servers    @relation("agent_tasks_server_id_requested_byToservers", fields: [server_id, requested_by], references: [id, user_id], onUpdate: NoAction)
+  audit_logs                                          AuditLog[]
+
+  @@unique([id, server_id])
+  @@unique([server_id, idempotency_key])
+  @@index([agent_id], map: "idx_agent_tasks_agent_id")
+  @@index([created_at(sort: Desc)], map: "idx_agent_tasks_created_at")
+  @@index([server_id, priority(sort: Desc), created_at], map: "idx_agent_tasks_pending", where: raw("((status)::text = 'PENDING'::text)"))
+  @@index([requested_by], map: "idx_agent_tasks_requested_by")
+  @@index([lease_expires_at], map: "idx_agent_tasks_running_lease", where: raw("((status)::text = 'RUNNING'::text)"))
+  @@index([server_id], map: "idx_agent_tasks_server_id")
+  @@index([status], map: "idx_agent_tasks_status")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model agents {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  server_id     String        @unique(map: "uq_agents_current_server", where: raw("(revoked_at IS NULL)")) @db.Uuid
+  token_hash    String        @unique
+  version       String        @default("0.1.0") @db.VarChar(50)
+  capabilities  Json          @default("{}")
+  poll_interval Int           @default(60)
+  status        String        @default("ACTIVE") @db.VarChar(20)
+  installed_at  DateTime      @default(now()) @db.Timestamptz(6)
+  last_seen_at  DateTime?     @db.Timestamptz(6)
+  revoked_at    DateTime?     @db.Timestamptz(6)
+  updated_at    DateTime      @default(now()) @db.Timestamptz(6)
+  agent_tasks   agent_tasks[]
+  servers       servers       @relation(fields: [server_id], references: [id], onUpdate: NoAction)
+
+  @@unique([id, server_id])
+  @@index([last_seen_at], map: "idx_agents_last_seen")
+  @@index([server_id], map: "idx_agents_server_id")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model server_metrics {
+  server_id        String   @id @db.Uuid
+  cpu_usage        Float    @default(0)
+  load_1m          Float    @default(0)
+  load_5m          Float    @default(0)
+  load_15m         Float    @default(0)
+  ram_used_bytes   BigInt   @default(0)
+  ram_total_bytes  BigInt   @default(0)
+  swap_used_bytes  BigInt   @default(0)
+  swap_total_bytes BigInt   @default(0)
+  disk_used_bytes  BigInt   @default(0)
+  disk_total_bytes BigInt   @default(0)
+  network_rx_bytes BigInt   @default(0)
+  network_tx_bytes BigInt   @default(0)
+  network_rx_speed BigInt   @default(0)
+  network_tx_speed BigInt   @default(0)
+  uptime_seconds   BigInt   @default(0)
+  process_count    Int      @default(0)
+  extra_metrics    Json     @default("{}")
+  collected_at     DateTime @default(now()) @db.Timestamptz(6)
+  servers          servers  @relation(fields: [server_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model servers {
+  id                                                      String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id                                                 String                      @db.Uuid
+  name                                                    String                      @db.VarChar(255)
+  description                                             String?
+  provider                                                String?                     @db.VarChar(100)
+  public_ip                                               String?                     @db.Inet
+  hostname                                                String?                     @db.VarChar(255)
+  os_name                                                 String?                     @db.VarChar(100)
+  os_version                                              String?                     @db.VarChar(100)
+  architecture                                            String?                     @db.VarChar(50)
+  kernel_version                                          String?                     @db.VarChar(100)
+  cpu_model                                               String?                     @db.VarChar(255)
+  cpu_cores                                               Int?
+  total_ram_bytes                                         BigInt?
+  status                                                  String                      @default("PENDING") @db.VarChar(20)
+  last_seen_at                                            DateTime?                   @db.Timestamptz(6)
+  created_at                                              DateTime                    @default(now()) @db.Timestamptz(6)
+  updated_at                                              DateTime                    @default(now()) @db.Timestamptz(6)
+  agent_registration_tokens                               agent_registration_tokens[]
+  agent_tasks_agent_tasks_server_idToservers              agent_tasks[]               @relation("agent_tasks_server_idToservers")
+  agent_tasks_agent_tasks_server_id_requested_byToservers agent_tasks[]               @relation("agent_tasks_server_id_requested_byToservers")
+  agents                                                  agents?
+  audit_logs                                              AuditLog[]
+  server_metrics                                          server_metrics?
+  users                                                   User                        @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+
+  @@unique([id, user_id])
+  @@index([last_seen_at], map: "idx_servers_last_seen")
+  @@index([status], map: "idx_servers_status")
+  @@index([user_id], map: "idx_servers_user_id")
+}

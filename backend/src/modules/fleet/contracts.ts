@@ -1,0 +1,142 @@
+import { isIP } from 'node:net';
+import { Transform, Type } from 'class-transformer';
+import { IsIn, IsInt, IsObject, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { apiError } from '../../common/filters/api-error';
+
+export const actions = ['SYSTEM_INFO', 'GET_METRICS', 'LIST_PROCESSES', 'LIST_PORTS', 'DETECT_SOFTWARE'] as const;
+export type Action = typeof actions[number];
+export const supportedAction = (value: string): value is Action => actions.some((action) => action === value);
+export const taskTimeout = (action: Action) => action === 'DETECT_SOFTWARE' ? 35 : 15;
+export const agentTokenPattern = /^[A-Za-z0-9_-]{64}$/;
+export const versionPattern = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-zA-Z0-9.-]{1,24})?$/;
+const trim = ({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value;
+const supplied = (_object: unknown, value: unknown) => value !== undefined;
+
+export class ServerDto {
+  @Transform(trim) @IsString() @MinLength(1) @MaxLength(255)
+  name!: string;
+
+  @ValidateIf(supplied) @Transform(trim) @IsString() @MaxLength(4096)
+  description?: string;
+
+  @ValidateIf(supplied) @Transform(trim) @IsString() @MaxLength(100)
+  provider?: string;
+}
+
+export class ServerPatchDto {
+  @ValidateIf(supplied) @Transform(trim) @IsString() @MinLength(1) @MaxLength(255)
+  name?: string;
+
+  @ValidateIf(supplied) @Transform(trim) @IsString() @MaxLength(4096)
+  description?: string;
+
+  @ValidateIf(supplied) @Transform(trim) @IsString() @MaxLength(100)
+  provider?: string;
+}
+
+export class PageDto {
+  @Type(() => Number) @IsInt() @Min(1) @Max(10000)
+  page = 1;
+
+  @Type(() => Number) @IsInt() @Min(1) @Max(100)
+  limit = 20;
+}
+
+export class RefreshServerDto {
+  @IsIn(actions)
+  action!: Action;
+}
+
+export class RegisterAgentDto {
+  @IsString() @Matches(agentTokenPattern)
+  registrationToken!: string;
+
+  @IsString() @Matches(versionPattern)
+  version!: string;
+}
+
+export class AgentPresenceDto {
+  @ValidateIf(supplied) @IsString() @Matches(versionPattern)
+  version?: string;
+}
+
+export class AgentPollDto extends AgentPresenceDto {
+  @ValidateIf(supplied) @IsIn(['claim'])
+  mode?: 'claim';
+}
+
+export class AgentResultDto {
+  @IsUUID('4') leaseToken!: string;
+
+  @IsIn(['SUCCESS', 'FAILED', 'TIMEOUT'])
+  status!: 'SUCCESS' | 'FAILED' | 'TIMEOUT';
+
+  @ValidateIf(supplied) @IsObject()
+  result?: Record<string, unknown>;
+
+  @ValidateIf(supplied) @IsIn(['COLLECTION_FAILED', 'UNSUPPORTED_ACTION', 'INVALID_PAYLOAD', 'TASK_TIMEOUT', 'RESULT_TOO_LARGE'])
+  errorCode?: string;
+}
+
+type Validator = (value: unknown) => boolean;
+const string = (max: number): Validator => (value) => typeof value === 'string' && value.length <= max &&
+  !/[\u0000-\u001f\u007f]/.test(value);
+const integer = (min = 0, max = Number.MAX_SAFE_INTEGER): Validator => (value) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+const real = (max: number): Validator => (value) => typeof value === 'number' &&
+  Number.isFinite(value) && value >= 0 && value <= max;
+const array = (max: number, check: Validator): Validator => (value) =>
+  Array.isArray(value) && value.length <= max && value.every(check);
+const object = (schema: Record<string, Validator>): Validator => (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const fields = value as Record<string, unknown>;
+  return Object.keys(fields).every((key) => Object.hasOwn(schema, key)) &&
+    Object.entries(schema).every(([key, check]) => check(fields[key]));
+};
+const ip: Validator = (value) => typeof value === 'string' && isIP(value) !== 0;
+const nullable = (check: Validator): Validator => (value) => value === null || check(value);
+
+const metricSchema = {
+  cpuUsage: real(100), load1m: real(1e6), load5m: real(1e6), load15m: real(1e6),
+  ramUsedBytes: integer(), ramTotalBytes: integer(), swapUsedBytes: integer(), swapTotalBytes: integer(),
+  diskUsedBytes: integer(), diskTotalBytes: integer(), networkRxBytes: integer(), networkTxBytes: integer(),
+  networkRxSpeed: integer(), networkTxSpeed: integer(), uptimeSeconds: integer(), processCount: integer(0, 2147483647),
+};
+
+const resultValidators: Record<Action, Validator> = {
+  SYSTEM_INFO: object({
+    hostname: string(255), osName: string(100), osVersion: string(100), kernel: string(100),
+    architecture: string(50), cpuModel: string(255), cpuCores: integer(1, 2147483647),
+    totalRamBytes: integer(), totalDiskBytes: integer(), uptimeSeconds: integer(),
+    ipAddress: nullable(ip), interfaces: array(32, object({ name: string(40), addresses: array(16, ip) })),
+  }),
+  GET_METRICS: object(metricSchema),
+  LIST_PROCESSES: object({
+    processes: array(128, object({ pid: integer(1), name: string(100), user: string(100),
+      cpuUsage: real(1e6), ramBytes: integer(), status: string(16) })),
+    truncated: (v) => typeof v === 'boolean',
+  }),
+  LIST_PORTS: object({
+    ports: array(128, object({ port: integer(1, 65535), protocol: (v) => v === 'tcp' || v === 'udp',
+      address: ip, pid: nullable(integer(1)), processName: nullable(string(100)) })),
+    truncated: (v) => typeof v === 'boolean',
+  }),
+  DETECT_SOFTWARE: object({
+    software: array(9, object({ name: (v) => ['nginx', 'docker', 'docker-compose', 'pm2',
+      'node', 'git', 'python', 'java', 'systemd'].some((name) => name === v),
+    available: (v) => typeof v === 'boolean', version: nullable(string(160)) })),
+  }),
+};
+
+export function requireResult(action: Action, dto: AgentResultDto) {
+  const valid = dto.status === 'SUCCESS'
+    ? !dto.errorCode && resultValidators[action](dto.result)
+    : !dto.result && Boolean(dto.errorCode) && ((dto.status === 'TIMEOUT') === (dto.errorCode === 'TASK_TIMEOUT'));
+  const result = dto.result;
+  if (!valid || (result && Buffer.byteLength(JSON.stringify(result)) > 12 * 1024) ||
+    (action === 'GET_METRICS' && result && [['ramUsedBytes','ramTotalBytes'], ['swapUsedBytes','swapTotalBytes'],
+      ['diskUsedBytes','diskTotalBytes']].some(([used, total]) => Number(result[used]) > Number(result[total])))) {
+    throw apiError(400, 'INVALID_TASK_RESULT', 'Kết quả tác vụ không hợp lệ.');
+  }
+  return result;
+}

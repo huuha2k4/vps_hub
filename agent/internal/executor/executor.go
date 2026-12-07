@@ -1,0 +1,64 @@
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"vpshub/agent/internal/client"
+	"vpshub/agent/internal/collector"
+)
+
+type Handler func(context.Context) (any, error)
+
+type Spec struct {
+	Timeout time.Duration
+	Run     Handler
+}
+
+type Executor map[string]Spec
+
+func New() Executor {
+	return Executor{
+		"SYSTEM_INFO":     {15 * time.Second, collector.SystemInfo},
+		"GET_METRICS":     {15 * time.Second, collector.Metrics},
+		"LIST_PROCESSES":  {15 * time.Second, collector.Processes},
+		"LIST_PORTS":      {15 * time.Second, collector.Ports},
+		"DETECT_SOFTWARE": {35 * time.Second, collector.Software},
+	}
+}
+
+func (e Executor) Execute(parent context.Context, task client.Task) client.Result {
+	result := client.Result{LeaseToken: task.LeaseToken, Status: "FAILED"}
+	spec, ok := e[task.Action]
+	if !ok {
+		result.ErrorCode = "UNSUPPORTED_ACTION"
+		return result
+	}
+	var payload map[string]json.RawMessage
+	if json.Unmarshal(task.Payload, &payload) != nil || payload == nil || len(payload) != 0 ||
+		task.TimeoutSeconds <= 0 || task.TimeoutSeconds > 60 {
+		result.ErrorCode = "INVALID_PAYLOAD"
+		return result
+	}
+	ctx, cancel := context.WithTimeout(parent, min(spec.Timeout, time.Duration(task.TimeoutSeconds)*time.Second))
+	defer cancel()
+	data, err := spec.Run(ctx)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		result.Status, result.ErrorCode = "TIMEOUT", "TASK_TIMEOUT"
+		return result
+	}
+	if err != nil || ctx.Err() != nil {
+		result.ErrorCode = "COLLECTION_FAILED"
+		return result
+	}
+	// Bound serialization before attempting delivery. Collectors expose only their typed fields.
+	encoded, err := json.Marshal(data)
+	if err != nil || len(encoded) > 12*1024 {
+		result.ErrorCode = "RESULT_TOO_LARGE"
+		return result
+	}
+	result.Status, result.Result = "SUCCESS", json.RawMessage(encoded)
+	return result
+}

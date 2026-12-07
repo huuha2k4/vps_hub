@@ -1,0 +1,12 @@
+# Bảo mật Phase 1
+
+- Mật khẩu băm bằng scrypt có salt 128 bit, `N=2^15, r=8, p=3`, và so sánh constant-time. Login thực thi phép băm cả khi tài khoản không tồn tại. [OWASP Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
+- JWT dùng HS256 với issuer và audience riêng. Cấp secret ngẫu nhiên ít nhất 32 byte. JWT guard đối chiếu phiên còn hiệu lực và trạng thái, vai trò hiện tại của tài khoản.
+- Refresh dùng 48 byte ngẫu nhiên, server lưu SHA-256. Transaction khóa theo người dùng trước khi xoay hoặc thu hồi phiên. Các token đã bị xoay, thu hồi hoặc hết hạn bị từ chối. Token hết hạn quay vòng tính từ lần cấp gần nhất.
+- HTTP áp dụng Helmet, CORS origin chính xác, JSON tối đa 16 KiB, whitelist DTO và response lỗi chuẩn hóa. Browser mutation kiểm tra Origin nếu có. Login, refresh, logout và logout-all còn yêu cầu header `X-CSRF-Protection: 1`. CORS chỉ cho phép origin đã cấu hình gửi request có header này.
+- Redis REST chia sẻ bộ đếm giữa các instance. Login giới hạn 60 lượt mỗi IP và 10 lượt mỗi định danh chuẩn hóa trong 15 phút. Register giới hạn 10 mỗi IP trong 10 phút. Refresh và logout giới hạn 120 mỗi IP mỗi phút. Đổi mật khẩu giới hạn 15 mỗi IP trong 15 phút. Redis keys dùng HMAC với secret ứng dụng và tự hết hạn. Redis cấu hình lỗi hoặc gián đoạn làm endpoint liên quan trả 503.
+- Limiter trong memory dành cho development và test. Nó mất dữ liệu khi tiến trình khởi động lại và mỗi instance có bộ đếm độc lập. Production yêu cầu Redis REST.
+- Standalone dùng socket IP mặc định. Chỉ cấu hình `TRUST_PROXY_CIDRS` cho địa chỉ/hop thực tế nằm dưới quyền quản trị của bạn. Vercel dùng `x-vercel-forwarded-for` khi chạy trong function với `VERCEL=1`. [Vercel request headers](https://vercel.com/docs/headers/request-headers)
+- Audit chỉ ghi action, user ID nếu xác định được và timestamp. Response có authorization được trả với `Cache-Control: no-store`. Session list chỉ lấy phiên của chủ tài khoản. IP và user agent của phiên được lưu để hỗ trợ nhận diện thiết bị.
+- Bootstrap ADMIN là CLI riêng, yêu cầu cung cấp định danh quản trị, mật khẩu và xác nhận qua môi trường tiến trình. Nếu tài khoản trùng, CLI dừng và giữ nguyên vai trò hiện có. Tắt đăng ký bằng `ALLOW_REGISTRATION=false` khi cần.
+- Dữ liệu phiên đã xoay hoặc hết hạn được giữ trong Phase 1. Định nghĩa thời hạn lưu giữ theo chính sách vận hành trước khi thêm tác vụ dọn phiên.

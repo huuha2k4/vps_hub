@@ -1,0 +1,7 @@
+test/
+src/generated/prisma/
+.db-audit/
+.test-db/
+.env
+.env.*
+dist/
