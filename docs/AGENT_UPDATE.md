@@ -4,10 +4,27 @@ Agent 0.2.1 tiếp tục dùng file danh tính HTTPS hiện tại. Khi start, Ag
 
 ## Phát hành có chữ ký
 
-Build từ `agent/` bằng `VERSION=0.2.1 sh scripts/build.sh`. Mỗi thư mục release `v0.2.1/` phải chứa `vpshub-agent-linux-amd64`, `vpshub-agent-linux-arm64`, `SHA256SUMS` và `SHA256SUMS.sig`. Manifest dùng kết quả build script và chữ ký là Ed25519 dạng nhị phân. Giữ private key ở máy ký tin cậy. Public key PEM phải có nguồn tin cậy riêng trước lần cài đầu tiên.
+Build từ `agent/` bằng `VERSION=0.2.1 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte.
+
+Trên máy Windows giữ khóa VPSHub, chạy từ thư mục gốc repository:
+
+```powershell
+.\agent\scripts\sign-release.ps1 -OpenSsl 'C:/Program Files/Git/usr/bin/openssl.exe'
+```
+
+Script đối chiếu manifest với hai binary và đối chiếu public key với cả hai bản installer trước khi ký. Khóa riêng PKCS#8 mã hóa và mật khẩu được Windows DPAPI bảo vệ nằm trong `%LOCALAPPDATA%\VPSHub\release-signing`, giới hạn cho tài khoản Windows ký release. Giữ hai file này ngoài repository, GitHub Release, CI và Vercel. Cờ `-InitializeSigningKey` dùng cho lần tạo khóa đầu tiên hoặc đọc lại public key của khóa đã có. Các Agent đã cài tin khóa trong `/etc/vpshub-agent/release.pub`, vì vậy việc thay khóa cần quy trình xoay khóa riêng.
+
+Trên máy ký Linux có khóa tương ứng, chạy trong `agent/dist/` và cung cấp đường dẫn tới khóa mã hóa bên ngoài repository. OpenSSL sẽ yêu cầu mật khẩu tại terminal.
 
 ```sh
-openssl pkeyutl -sign -inkey release-private.pem -rawin -in SHA256SUMS -out SHA256SUMS.sig
+openssl pkeyutl -sign -inkey /secure/path/agent-ed25519.pem -rawin -in SHA256SUMS -out SHA256SUMS.sig
+```
+
+Trước khi phát hành, dùng public key trích từ installer đã kiểm soát để xác minh đúng các file sẽ upload.
+
+```sh
+openssl pkeyutl -verify -pubin -inkey /path/to/trusted-release.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+sha256sum -c SHA256SUMS
 ```
 
 Có thể công bố phiên bản thông qua `AGENT_RELEASE_VERSION`. Endpoint Backend trả metadata phiên bản; Agent lấy artifact từ release base đã thiết lập trên VPS. Phase 2 dùng cập nhật thủ công, có chỉ định phiên bản bởi người vận hành.

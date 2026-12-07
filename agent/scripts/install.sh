@@ -7,10 +7,8 @@ DEFAULT_RELEASES="https://github.com/huuha2k4/vps_hub/releases/download"
 DEFAULT_VERSION="0.2.1"
 
 # Trusted Ed25519 public key (PEM) used to verify SHA256SUMS.sig.
-# Replace this block with your release public key before publishing install.sh,
-# or pass --pubkey /path/to/release.pub (or set VPSHUB_RELEASE_PUBKEY).
 EMBEDDED_RELEASE_PUBKEY='-----BEGIN PUBLIC KEY-----
-REPLACE_WITH_ED25519_PUBLIC_KEY_PEM
+MCowBQYDK2VwAyEASRXlrRtfvpS8eJPWBfwP+LX9KWyCLCJBW79BuchW0jY=
 -----END PUBLIC KEY-----'
 
 BIN_PATH=/usr/local/bin/vpshub-agent
@@ -154,9 +152,6 @@ prepare_pubkey() {
     cp "$CONFIG_DIR/release.pub" "$out_path"
   else
     printf '%s\n' "$EMBEDDED_RELEASE_PUBKEY" > "$out_path"
-  fi
-  if grep -q 'REPLACE_WITH_ED25519_PUBLIC_KEY_PEM' "$out_path"; then
-    die 'Trusted Ed25519 release public key is not configured. Embed it in install.sh or pass --pubkey <path>.'
   fi
   openssl pkey -pubin -in "$out_path" -text -noout 2>/dev/null | grep -q '^ED25519 Public-Key:' ||
     die 'Trusted release key must be an Ed25519 public key.'

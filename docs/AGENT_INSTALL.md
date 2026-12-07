@@ -31,9 +31,9 @@ Script tự động:
 
 ## Chuẩn bị release & Public Key
 
-1. Từ `agent/`, build bằng `VERSION=0.2.1 sh scripts/build.sh` và ký `SHA256SUMS` bằng private key Ed25519 (`SHA256SUMS.sig`).
-2. Dán nội dung `release.pub` vào biến `EMBEDDED_RELEASE_PUBKEY` trong `agent/scripts/install.sh` và copy sang `frontend/public/install.sh` trước khi deploy.
-3. Upload `vpshub-agent-linux-amd64`, `vpshub-agent-linux-arm64`, `SHA256SUMS`, `SHA256SUMS.sig` lên GitHub Releases tag `v<version>`.
+1. Build và ký theo [quy trình phát hành](AGENT_UPDATE.md#phát-hành-có-chữ-ký). Public key Ed25519 của VPSHub đã được nhúng trong `agent/scripts/install.sh` và `frontend/public/install.sh`.
+2. Tạo GitHub Release dạng draft với tag `v<version>` trỏ tới commit phát hành. Đính kèm đủ bốn file từ `agent/dist/` gồm `vpshub-agent-linux-amd64`, `vpshub-agent-linux-arm64`, `SHA256SUMS` và `SHA256SUMS.sig`.
+3. Publish release, kiểm tra các URL tải asset hoạt động không cần đăng nhập, rồi xác minh `https://vps.huuha.tech/install.sh` đã phục vụ bản installer chứa khóa thật. Lệnh cài đặt vẫn dùng nguyên URL này.
 
 | Đường dẫn trên VPS | Mục đích |
 | --- | --- |
