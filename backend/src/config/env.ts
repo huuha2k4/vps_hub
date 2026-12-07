@@ -111,13 +111,11 @@ export function readEnv() {
   }
   const namespace = process.env.RATE_LIMIT_NAMESPACE ?? 'vpshub';
   if (!/^[a-zA-Z0-9:_-]{1,64}$/.test(namespace)) throw new Error('Invalid RATE_LIMIT_NAMESPACE');
-  const agentInstallScript = process.env.AGENT_INSTALL_SCRIPT_URL || undefined;
-  if (agentInstallScript) {
-    const script = url('AGENT_INSTALL_SCRIPT_URL', agentInstallScript, ['https:']);
-    if (script.username || script.password || script.search || script.hash ||
-      !/^https:\/\/[a-zA-Z0-9.:_%/~+-]+$/.test(agentInstallScript)) {
-      throw new Error('Invalid AGENT_INSTALL_SCRIPT_URL');
-    }
+  const agentInstallScript = process.env.AGENT_INSTALL_SCRIPT_URL || 'https://vps.huuha.tech/install.sh';
+  const script = url('AGENT_INSTALL_SCRIPT_URL', agentInstallScript, ['https:']);
+  if (script.username || script.password || script.search || script.hash ||
+    !/^https:\/\/[a-zA-Z0-9.:_%/~+-]+$/.test(agentInstallScript)) {
+    throw new Error('Invalid AGENT_INSTALL_SCRIPT_URL');
   }
   const agentReleaseVersion = process.env.AGENT_RELEASE_VERSION || undefined;
   if (agentReleaseVersion && !/^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-zA-Z0-9.-]{1,24})?$/.test(agentReleaseVersion)) {

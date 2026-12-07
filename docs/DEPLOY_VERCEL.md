@@ -4,7 +4,7 @@ Dùng hai Vercel project cùng monorepo, lần lượt trỏ Project Root tới 
 
 ## Backend
 
-- Cài bằng `npm ci && npm run prisma:generate` và build bằng `npm run build`.
+- `backend/vercel.json` cài dependency bằng `npm ci --include=dev`, sau đó chạy `npm run prisma:generate && npm run build`. Cờ `--include=dev` giữ các gói kiểu TypeScript có sẵn trong bước build khi `NODE_ENV=production`. [npm ci](https://docs.npmjs.com/cli/ci.html/)
 - Dùng `NODEJS_HELPERS=0` để Express xử lý JSON stream và áp dụng giới hạn 16 KiB. Cấu hình build có sẵn trong `backend/vercel.json`. [Advanced Node.js Usage](https://vercel.com/docs/functions/runtimes/node-js/advanced-node-configuration)
 - Cấu hình `NODE_ENV=production`, `DATABASE_URL` pooled, `JWT_ACCESS_SECRET`, Redis REST credentials và `FRONTEND_URL` và `CORS_ORIGINS` là URL HTTPS chính xác. Dùng namespace Redis riêng cho preview và production.
 - Dùng `DIRECT_URL` cho Prisma CLI trên máy quản trị. Đọc trạng thái đối chiếu Neon trong [DATABASE.md](DATABASE.md) trước khi liên kết runtime với production.

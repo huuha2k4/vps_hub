@@ -1,6 +1,6 @@
 # Triển khai VPS Linux
 
-Dùng Node.js 24. Build trong `backend/` bằng `npm ci`, `npm run prisma:generate`, `npm run build`, sau đó chạy `npm start`. Process nhận `PORT`, `HOST`, có shutdown hooks và đóng Prisma pool khi nhận tín hiệu dừng từ trình quản lý tiến trình.
+Dùng Node.js 24. Build trong `backend/` bằng `npm ci --include=dev`, `npm run prisma:generate`, `npm run build`, sau đó chạy `npm start`. Cờ `--include=dev` cài cả các gói kiểu cần khi build dưới `NODE_ENV=production`. Process nhận `PORT`, `HOST`, có shutdown hooks và đóng Prisma pool khi nhận tín hiệu dừng từ trình quản lý tiến trình.
 
 ## Docker
 

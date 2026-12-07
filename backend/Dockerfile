@@ -4,7 +4,7 @@ WORKDIR /app
 COPY package*.json ./
 COPY prisma.config.ts ./
 COPY prisma ./prisma
-RUN npm ci && npm run prisma:generate
+RUN npm ci --include=dev && npm run prisma:generate
 COPY tsconfig.json ./
 COPY src ./src
 COPY api ./api

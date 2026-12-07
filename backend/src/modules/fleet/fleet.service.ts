@@ -100,9 +100,7 @@ export class FleetService {
     await this.audit(tx, server, 'AGENT_REGISTRATION_TOKEN_CREATED', 'USER');
     return {
       registrationToken, expiresAt,
-      installCommand: this.env.agentInstallScript
-        ? `curl --proto '=https' --fail --show-error --silent -o vpshub-install.sh '${this.env.agentInstallScript}' && sudo sh ./vpshub-install.sh`
-        : null,
+      installCommand: `curl -fsSL ${this.env.agentInstallScript} -o /tmp/vpshub-install.sh && sudo sh /tmp/vpshub-install.sh`,
     };
   }
 

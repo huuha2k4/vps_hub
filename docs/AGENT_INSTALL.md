@@ -1,34 +1,44 @@
-# Cài VPSHub Agent
+# Cài VPSHub Agent (One-Command)
 
-Agent Phase 2 hỗ trợ VPS Linux có systemd chạy sẵn, amd64 hoặc arm64. Cần `curl`, `openssl` hỗ trợ Ed25519, `sha256sum`, `systemctl`, `runuser`, `flock` và các công cụ quản lý tài khoản hệ thống. Cần outbound HTTPS đến Backend và release host. Binary build không yêu cầu Go runtime, Node.js hoặc Docker trên VPS.
+Agent hỗ trợ VPS Linux có `systemd` chạy sẵn (`amd64` hoặc `arm64`), yêu cầu `curl`, `openssl` (Ed25519), `sha256sum`, `systemctl`, `runuser`, `flock`. Binary Go được build tĩnh từ GitHub Releases (`https://github.com/huuha2k4/vps_hub/releases/download`), tải trực tiếp mà không cần GitHub credential trên VPS.
 
-Agent tự lấy credential MQTT qua HTTPS khi Backend bật chế độ MQTT. Profile Cloud single-owner yêu cầu Agent 0.2.1 trở lên. Cho phép outbound tới hostname và cổng TLS của broker, đồng thời thêm CA vào trust store nếu dùng CA private. [MQTT Configuration](MQTT_CONFIGURATION.md)
+- **Frontend:** `https://vps.huuha.tech`
+- **Backend:** `https://api-vps.huuha.tech`
+- **Installer:** `https://vps.huuha.tech/install.sh` (đồng bộ từ `agent/scripts/install.sh` sang `frontend/public/install.sh`)
 
-Khi kiểm thử cùng Backend local, đặt HTTPS proxy trước origin HTTP hoặc dùng HTTPS fixture như bộ test đầu cuối. Máy chạy Agent phải tin CA thử nghiệm. Cổng HTTP 3002 của chế độ dev dành cho trình duyệt và API client local.
+## Cài đặt một lệnh (Production)
 
-## Chuẩn bị release
-
-1. Từ `agent/`, build bằng `sh scripts/build.sh` với Go 1.24 trở lên. Có thể đặt `VERSION=0.1.0` trước lệnh. Binary và `SHA256SUMS` được ghi vào `agent/dist/`.
-2. Ký file manifest bằng khóa Ed25519 của nhà phát hành. Chuẩn bị và phân phối public key qua kênh tin cậy riêng. [Định dạng phát hành và cách ký](AGENT_UPDATE.md)
-3. Publish script installer và ba loại artifact dưới release base HTTPS do người vận hành quản lý. Phase 2 hiện có source và binary build local. URL phát hành và trust key production do người vận hành cung cấp.
-4. Đặt `AGENT_INSTALL_SCRIPT_URL` ở Backend nếu muốn API đưa sẵn lệnh tải installer. Không đặt token đăng ký trong URL hoặc script.
-
-## Cài lên VPS đã được phép
-
-Sau khi tạo VPS trên VPSHub, lấy enrollment token và tải `install.sh` từ kênh phát hành tin cậy. Có thể chạy installer tương tác hoặc truyền bốn tham số cấu hình công khai.
+Sau khi tạo VPS trên VPSHub và sao chép `registrationToken`, SSH vào VPS và chạy:
 
 ```sh
-sudo sh ./install.sh https://api.example.net https://releases.example.net/vpshub 0.1.0 ./release.pub
+curl -fsSL https://vps.huuha.tech/install.sh -o /tmp/vpshub-install.sh && sudo sh /tmp/vpshub-install.sh
 ```
 
-Nhập token một lần tại prompt ẩn. Script kiểm tra Linux, systemd, kiến trúc, phiên bản hiện tại và chữ ký manifest, rồi kiểm tra SHA-256 trước khi chạy binary. Installer tạo tài khoản hệ thống `vpshub-agent`, đăng ký dưới tài khoản đó và bật `vpshub-agent.service`. Nếu backend đã nhận đăng ký nhưng VPS không lưu được identity, thu hồi Agent từ giao diện trước khi cấp mã mới.
+Script tự động:
+1. Nhận diện kiến trúc CPU (`amd64` / `arm64`).
+2. Hỏi `GET https://api-vps.huuha.tech/api/agent/version` để lấy phiên bản Agent tương thích (fallback `0.2.1`).
+3. Tải `SHA256SUMS`, `SHA256SUMS.sig` và `vpshub-agent-linux-<arch>` từ GitHub Releases.
+4. Xác minh chữ ký Ed25519 bằng public key tin cậy (`EMBEDDED_RELEASE_PUBKEY` trong `install.sh` hoặc `--pubkey`) và đối chiếu SHA-256.
+5. Yêu cầu nhập `registrationToken` qua prompt ẩn (`stty -echo`), không lưu vào shell history hay log.
+6. Tạo tài khoản `vpshub-agent`, cài `vpshub-agent.service`, bật & khởi động dịch vụ, rồi kiểm tra kết nối Backend (`health`) và trạng thái MQTT.
 
-| Đường dẫn | Mục đích |
+## Cập nhật, cài lại, gỡ và môi trường local
+
+- **Cập nhật phiên bản mới:** `sudo sh /tmp/vpshub-install.sh --update` (hoặc `sudo sh ./update.sh <version>`).
+- **Cài lại / đăng ký lại:** `sudo sh /tmp/vpshub-install.sh --reinstall`.
+- **Gỡ cài đặt:** `sudo sh /tmp/vpshub-install.sh --uninstall` (thu hồi credential trên Backend và giữ lịch sử task).
+- **Local / Self-hosted:** Truyền `--backend <url>` (hỗ trợ `http://localhost:3002` / `http://127.0.0.1:3002`), `--releases <url>`, `--version <ver>`, `--pubkey <path>` hoặc biến môi trường `VPSHUB_BACKEND`, `VPSHUB_RELEASES`, `VPSHUB_VERSION`, `VPSHUB_RELEASE_PUBKEY`.
+
+## Chuẩn bị release & Public Key
+
+1. Từ `agent/`, build bằng `VERSION=0.2.1 sh scripts/build.sh` và ký `SHA256SUMS` bằng private key Ed25519 (`SHA256SUMS.sig`).
+2. Dán nội dung `release.pub` vào biến `EMBEDDED_RELEASE_PUBKEY` trong `agent/scripts/install.sh` và copy sang `frontend/public/install.sh` trước khi deploy.
+3. Upload `vpshub-agent-linux-amd64`, `vpshub-agent-linux-arm64`, `SHA256SUMS`, `SHA256SUMS.sig` lên GitHub Releases tag `v<version>`.
+
+| Đường dẫn trên VPS | Mục đích |
 | --- | --- |
-| `/usr/local/bin/vpshub-agent` | Binary Agent đã xác thực |
-| `/etc/vpshub-agent/agent.env` | Backend và release base HTTPS |
-| `/etc/vpshub-agent/release.pub` | Public key của nhà phát hành |
-| `/var/lib/vpshub-agent/identity.json` | Credential riêng, mode 0600 |
+| `/usr/local/bin/vpshub-agent` | Binary Agent đã xác minh chữ ký |
+| `/etc/vpshub-agent/agent.env` | `VPSHUB_BACKEND` và `VPSHUB_RELEASES` |
+| `/etc/vpshub-agent/release.pub` | Public key Ed25519 tin cậy |
+| `/var/lib/vpshub-agent/identity.json` | Credential riêng, mode `0600` |
 | `/etc/systemd/system/vpshub-agent.service` | Unit systemd |
-
-Kiểm tra bằng `systemctl status vpshub-agent.service` và `journalctl -u vpshub-agent.service`. Trên VPSHub, kiểm tra trạng thái Agent, lần liên hệ gần nhất và kết quả SYSTEM_INFO. Thông tin process và port có thể bị giới hạn bởi quyền đọc của tài khoản hệ thống.
