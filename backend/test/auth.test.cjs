@@ -15,6 +15,7 @@ const { Database } = require('../dist/src/database/database.module.js');
 const { JwtService } = require('@nestjs/jwt');
 const { checkMqtt } = require('./mqtt-fixture.cjs');
 const { checkCloudMqtt } = require('./mqtt-cloud-single-owner.cjs');
+const { checkPagination } = require('./pagination-fixture.cjs');
 
 const origin = 'http://localhost:5175';
 const cloudKeys = ['REDIS_REST_URL', 'REDIS_REST_TOKEN', 'MQTT_BROKER_URL', 'MQTT_API_BASE_URL', 'MQTT_API_KEY', 'MQTT_API_SECRET'];
@@ -454,6 +455,16 @@ test('compiled Vercel handler serves health, auth and reuses its application', a
   const logged = await call('/auth/login', { at, method: 'POST', body: { identifier: 'ops.admin', password } });
   assert.equal(logged.status, 200);
   assert.equal(logged.data.user.role, 'ADMIN');
+});
+
+test('local and Vercel preserve and validate both pagination APIs', async () => {
+  const handler = require('../dist/api/index.js').default;
+  const server = createServer((request, response) => { void handler(request, response); });
+  try {
+    await checkPagination({ call, local: base, functionUrl: await listen(server), identity, password });
+  } finally {
+    await new Promise(done => server.close(done));
+  }
 });
 
 test('standalone compiled entry listens and serves health', async () => {
