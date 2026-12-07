@@ -43,6 +43,12 @@ const ROUTE_SUBTITLES: Record<string, string> = {
 };
 
 function getPageHeader(pathname: string) {
+  if (pathname.startsWith('/servers/')) {
+    return {
+      page: 'Chi tiết máy chủ',
+      subtitle: 'Giám sát tài nguyên, tiến trình, cổng mạng và Agent của VPS.',
+    };
+  }
   for (const group of SIDEBAR_GROUPS) {
     const match = group.items.find((item) => pathname === item.to || pathname.startsWith(`${item.to}/`));
     if (match) {

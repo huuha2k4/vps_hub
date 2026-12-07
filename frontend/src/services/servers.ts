@@ -1,0 +1,89 @@
+import type {
+  AgentAction,
+  AgentInfo,
+  AgentTask,
+  ApiSuccess,
+  CreateServerResponse,
+  EnrollmentInfo,
+  PageResult,
+  ResultOk,
+  ServerItem,
+  ServerMetrics,
+} from '../types/api';
+import { api } from './api';
+
+export type ServerCreateInput = {
+  name: string;
+  description?: string;
+  provider?: string;
+};
+
+export type ServerPatchInput = {
+  name?: string;
+  description?: string;
+  provider?: string;
+};
+
+export async function listServers(page = 1, limit = 20) {
+  const { data } = await api.get<ApiSuccess<PageResult<ServerItem>>>('/servers', {
+    params: { page, limit },
+  });
+  return data.data;
+}
+
+export async function createServer(input: ServerCreateInput) {
+  const { data } = await api.post<ApiSuccess<CreateServerResponse>>('/servers', input);
+  return data.data;
+}
+
+export async function getServer(id: string) {
+  const { data } = await api.get<ApiSuccess<ServerItem>>(`/servers/${id}`);
+  return data.data;
+}
+
+export async function updateServer(id: string, input: ServerPatchInput) {
+  const { data } = await api.patch<ApiSuccess<ServerItem>>(`/servers/${id}`, input);
+  return data.data;
+}
+
+export async function disableServer(id: string) {
+  const { data } = await api.delete<ApiSuccess<ResultOk>>(`/servers/${id}`);
+  return data.data;
+}
+
+export async function renewRegistrationToken(id: string) {
+  const { data } = await api.post<ApiSuccess<EnrollmentInfo>>(`/servers/${id}/registration-token`);
+  return data.data;
+}
+
+export async function getServerAgent(id: string) {
+  const { data } = await api.get<ApiSuccess<AgentInfo | null>>(`/servers/${id}/agent`);
+  return data.data;
+}
+
+export async function revokeServerAgent(id: string) {
+  const { data } = await api.post<ApiSuccess<ResultOk>>(`/servers/${id}/agent/revoke`);
+  return data.data;
+}
+
+export async function getServerMetrics(id: string) {
+  const { data } = await api.get<ApiSuccess<ServerMetrics | null>>(`/servers/${id}/metrics`);
+  return data.data;
+}
+
+export async function refreshServerAction(id: string, action: AgentAction) {
+  const { data } = await api.post<ApiSuccess<AgentTask>>(`/servers/${id}/refresh`, { action });
+  return data.data;
+}
+
+export async function listServerTasks(id: string, page = 1, limit = 20) {
+  const { data } = await api.get<ApiSuccess<PageResult<AgentTask>>>(`/servers/${id}/tasks`, {
+    params: { page, limit },
+  });
+  return data.data;
+}
+
+export async function getServerTask(id: string, taskId: string) {
+  const { data } = await api.get<ApiSuccess<AgentTask>>(`/servers/${id}/tasks/${taskId}`);
+  return data.data;
+}

@@ -8,6 +8,7 @@ import { LoginPage } from '../pages/login-page';
 import { PlaceholderPage } from '../pages/placeholder';
 import { ProfilePage } from '../pages/profile-page';
 import { RegisterPage } from '../pages/register-page';
+import { ServerDetailPage } from '../pages/server-detail-page';
 import { ServersPage } from '../pages/servers-page';
 import { SettingsPage } from '../pages/settings-page';
 import { ProtectedRoute } from './protected-route';
@@ -25,6 +26,7 @@ export function AppRoutes() {
           <Route index element={<Navigate to="/dashboard" replace />} />
           <Route path="dashboard" element={<DashboardPage />} />
           <Route path="servers" element={<ServersPage />} />
+          <Route path="servers/:id" element={<ServerDetailPage />} />
           <Route
             path="activity"
             element={
