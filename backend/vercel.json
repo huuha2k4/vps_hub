@@ -2,8 +2,27 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "build": { "env": { "NODEJS_HELPERS": "0" } },
-  "installCommand": "npm ci --include=dev",
-  "buildCommand": "npm run prisma:generate && npm run build",
+  "outputDirectory": null,
+  "installCommand": null,
+  "buildCommand": null,
+  "builds": [
+    {
+      "src": "api/index.ts",
+      "use": "@vercel/node",
+      "config": {
+        "zeroConfig": true,
+        "helpers": false,
+        "functions": {
+          "api/index.ts": {
+            "installCommand": "npm ci --include=dev && npm run prisma:generate && npm run build"
+          }
+        }
+      }
+    }
+  ],
   "regions": ["sin1"],
-  "rewrites": [{ "source": "/api/:path+", "destination": "/api/index?__hacore_path=:path" }]
+  "routes": [
+    { "handle": "filesystem" },
+    { "src": "^/api/([^/]+(?:/[^/]+)*)/?$", "dest": "/api/index?__hacore_path=$1", "check": true }
+  ]
 }
