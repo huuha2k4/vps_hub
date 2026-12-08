@@ -5,19 +5,20 @@ import type { AgentInfo } from '../types/api';
 export type AgentInstruction = 'update' | 'uninstall' | 'reinstall';
 const titles = { update: 'Cập nhật Agent', uninstall: 'Gỡ Agent', reinstall: 'Cài lại Agent' };
 
-export function CopyButton({ value, label }: { value: string; label: string }) {
+export function CopyButton({ value, label, compact = false }: { value: string; label: string; compact?: boolean }) {
   const [status, setStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
-      <button type="button" aria-label={label} onClick={async () => {
+      <button type="button" aria-label={label} title={label} onClick={async () => {
         try {
           await navigator.clipboard.writeText(value);
           setStatus('copied');
         } catch { setStatus('error'); }
-      }} className="inline-flex min-h-8 items-center gap-1 rounded-md border border-slate-200 px-2 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">
+      }} className={`inline-flex items-center gap-1 rounded-md text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 ${compact ? 'min-h-7 min-w-7 justify-center' : 'min-h-8 border border-slate-200 px-2 dark:border-slate-700'}`}>
         {status === 'copied' ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-        {status === 'copied' ? 'Đã sao chép' : 'Sao chép'}
+        {!compact && (status === 'copied' ? 'Đã sao chép' : 'Sao chép')}
       </button>
+      {compact && status === 'copied' && <span role="status" className="sr-only">Đã sao chép</span>}
       {status === 'error' && <span role="status" className="text-xs text-rose-600 dark:text-rose-300">Hãy chọn và sao chép thủ công.</span>}
     </span>
   );
