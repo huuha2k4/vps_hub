@@ -44,7 +44,7 @@ func runFixture(t testing.TB, ctx context.Context, action string, input request,
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, code := Execute(ctx, action, data)
+	result, code := Execute(ctx, action, data, "")
 	if code != want {
 		t.Fatalf("%s returned %q, want %q", action, code, want)
 	}
@@ -128,7 +128,7 @@ func TestPreviewRemainsConfinedDuringConcurrentChanges(t *testing.T) {
 	}()
 	defer func() { close(stop); work.Wait() }()
 	for range 300 {
-		got, code := Execute(context.Background(), "FILE_READ", []byte(`{"root":"work","path":"entry"}`))
+		got, code := Execute(context.Background(), "FILE_READ", []byte(`{"root":"work","path":"entry"}`), "")
 		if code == "" && got.(map[string]any)["content"] != "inside" {
 			t.Fatal("preview read data outside the allowlisted root")
 		}

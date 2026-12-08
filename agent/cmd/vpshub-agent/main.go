@@ -21,7 +21,7 @@ import (
 	"vpshub/agent/internal/updater"
 )
 
-var version = "0.4.0"
+var version = "0.4.1"
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
@@ -72,7 +72,7 @@ func run(ctx context.Context, args []string) error {
 		if errors.Is(startupErr, client.ErrUnauthorized) {
 			return startupErr
 		}
-		runTask := executor.New(version).Execute
+		runTask := executor.New(version, *state).Execute
 		switch *preference {
 		case "auto", "mqtt":
 			cache := filepath.Join(filepath.Dir(*state), "mqtt.json")

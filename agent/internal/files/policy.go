@@ -33,8 +33,9 @@ type Root struct {
 }
 
 type policy struct {
-	Roots        []Root `json:"roots"`
-	PreviewBytes int    `json:"previewBytes"`
+	Roots          []Root `json:"roots"`
+	PreviewBytes   int    `json:"previewBytes"`
+	FullFilesystem bool   `json:"fullFilesystem"`
 }
 
 type request struct {
@@ -113,11 +114,16 @@ func allowedRoot(name string) bool {
 	return true
 }
 
-func loadPolicy() (policy, string) {
+func policyFilename() string {
 	name := os.Getenv("VPSHUB_FILE_ROOTS_FILE")
 	if name == "" {
 		name = "/etc/vpshub-agent/file-roots.json"
 	}
+	return name
+}
+
+func loadPolicy() (policy, string) {
+	name := policyFilename()
 	fd, err := unix.Open(name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return policy{}, ""
@@ -145,6 +151,9 @@ func loadPolicy() (policy, string) {
 	}
 	if parsed.PreviewBytes == 0 {
 		parsed.PreviewBytes = maxPreview
+	}
+	if parsed.FullFilesystem {
+		parsed.Roots = []Root{{ID: "filesystem", Path: "/", Mode: "READ_WRITE"}}
 	}
 	return parsed, ""
 }

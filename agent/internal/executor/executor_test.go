@@ -9,7 +9,7 @@ import (
 )
 
 func TestTimeoutAndAllowlist(t *testing.T) {
-	e := New("0.3.0")
+	e := New("0.3.0", "")
 	result := e.Execute(context.Background(), client.Task{Action: "SHELL", Payload: []byte("{}"), TimeoutSeconds: 5})
 	if result.ErrorCode != "UNSUPPORTED_ACTION" {
 		t.Fatal("unexpected action was accepted")
@@ -18,7 +18,7 @@ func TestTimeoutAndAllowlist(t *testing.T) {
 	if result.ErrorCode != "INVALID_PAYLOAD" {
 		t.Fatal("unexpected payload was accepted")
 	}
-	e["SYSTEM_INFO"] = Spec{Timeout: time.Millisecond, Run: func(ctx context.Context) (any, error) {
+	e.handlers["SYSTEM_INFO"] = Spec{Timeout: time.Millisecond, Run: func(ctx context.Context) (any, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}}

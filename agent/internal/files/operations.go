@@ -80,8 +80,8 @@ func metadata(fd int, value string, mode string, stat *unix.Stat_t) Entry {
 		Writable: (regular || directory) && mode == "READ_WRITE" && unix.Faccessat(fd, "", writeAccess, unix.AT_EMPTY_PATH|unix.AT_EACCESS) == nil}
 }
 
-func statEntry(parent int, filename, relative, mode string) (Entry, string) {
-	fd, err := open(parent, filename, unix.O_PATH|unix.O_NOFOLLOW, 0)
+func (scope fileScope) statEntry(parent int, base, filename, relative, mode string) (Entry, string) {
+	fd, err := scope.open(parent, base, filename, unix.O_PATH|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return Entry{}, errorCode(err)
 	}
@@ -93,7 +93,7 @@ func statEntry(parent int, filename, relative, mode string) (Entry, string) {
 	return metadata(fd, relative, mode, &stat), ""
 }
 
-func list(ctx context.Context, root int, input request, mode string) (any, string) {
+func (scope fileScope) list(ctx context.Context, input request, mode string) (any, string) {
 	if input.Page == 0 {
 		input.Page = 1
 	}
@@ -104,7 +104,7 @@ func list(ctx context.Context, root int, input request, mode string) (any, strin
 		(input.Sort != "" && input.Sort != "asc" && input.Sort != "desc") {
 		return nil, invalid
 	}
-	fd, err := open(root, input.Path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	fd, err := scope.open(scope.root, "", input.Path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, errorCode(err)
 	}
@@ -123,7 +123,7 @@ func list(ctx context.Context, root int, input request, mode string) (any, strin
 			return nil, "FILE_DIRECTORY_TOO_LARGE"
 		}
 		for _, name := range batch {
-			if safeName(name) && safePath(path.Join(input.Path, name)) == "" && (input.Hidden || !strings.HasPrefix(name, ".")) && strings.Contains(strings.ToLower(name), search) {
+			if safeName(name) && scope.check(path.Join(input.Path, name)) == "" && (input.Hidden || !strings.HasPrefix(name, ".")) && strings.Contains(strings.ToLower(name), search) {
 				names = append(names, name)
 			}
 		}
@@ -141,7 +141,7 @@ func list(ctx context.Context, root int, input request, mode string) (any, strin
 	start := min((input.Page-1)*input.Limit, len(names))
 	entries := make([]Entry, 0, input.Limit)
 	for _, name := range names[start:min(start+input.Limit, len(names))] {
-		if entry, code := statEntry(fd, name, path.Join(input.Path, name), mode); code == "" {
+		if entry, code := scope.statEntry(fd, input.Path, name, path.Join(input.Path, name), mode); code == "" {
 			entries = append(entries, entry)
 		}
 	}
@@ -152,11 +152,11 @@ func list(ctx context.Context, root int, input request, mode string) (any, strin
 	return map[string]any{"entries": entries, "total": len(names), "directory": metadata(fd, input.Path, mode, &stat)}, ""
 }
 
-func read(root int, relative, mode string, limit int) (any, string) {
+func (scope fileScope) read(relative, mode string, limit int) (any, string) {
 	if relative == "" {
 		return nil, invalid
 	}
-	fd, err := open(root, relative, unix.O_PATH|unix.O_NOFOLLOW, 0)
+	fd, err := scope.open(scope.root, "", relative, unix.O_PATH|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, errorCode(err)
 	}
@@ -193,20 +193,23 @@ func read(root int, relative, mode string, limit int) (any, string) {
 	if !utf8.Valid(data) || bytes.IndexFunc(data, func(r rune) bool { return (r < 32 && r != '\t' && r != '\n' && r != '\r') || r == 127 }) >= 0 {
 		return nil, "FILE_BINARY"
 	}
+	if scope.full && privateKeyContent(data) {
+		return nil, forbidden
+	}
 	return map[string]any{"entry": metadata(fd, relative, mode, &after), "content": string(data)}, ""
 }
 
-func create(ctx context.Context, root int, action string, input request, mode string) (any, string) {
+func (scope fileScope) create(ctx context.Context, action string, input request, mode string) (any, string) {
 	if mode != "READ_WRITE" || sensitive(input.Name) {
 		return nil, forbidden
 	}
 	if !safeName(input.Name) || len(input.Content) > 2048 || !utf8.ValidString(input.Content) || strings.ContainsRune(input.Content, 0) {
 		return nil, invalid
 	}
-	if code := safePath(path.Join(input.Path, input.Name)); code != "" {
+	if code := scope.check(path.Join(input.Path, input.Name)); code != "" {
 		return nil, code
 	}
-	parent, err := open(root, input.Path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	parent, err := scope.open(scope.root, "", input.Path, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, errorCode(err)
 	}
@@ -246,14 +249,14 @@ func create(ctx context.Context, root int, action string, input request, mode st
 			return nil, errorCode(err)
 		}
 	}
-	entry, code := statEntry(parent, input.Name, path.Join(input.Path, input.Name), mode)
+	entry, code := scope.statEntry(parent, input.Path, input.Name, path.Join(input.Path, input.Name), mode)
 	if code != "" {
 		return nil, "FILE_CHANGED"
 	}
 	return map[string]any{"entry": entry}, ""
 }
 
-func Execute(ctx context.Context, action string, data []byte) (any, string) {
+func Execute(ctx context.Context, action string, data []byte, statePath string) (any, string) {
 	var input request
 	data = bytes.TrimSpace(data)
 	if len(data) > 16*1024 || len(data) == 0 || data[0] != '{' || !decode(data, &input) {
@@ -277,22 +280,43 @@ func Execute(ctx context.Context, action string, data []byte) (any, string) {
 		if root.ID != input.Root {
 			continue
 		}
+		scope := fileScope{full: policy.FullFilesystem}
+		if scope.full {
+			var err error
+			scope.protected, err = protectedPaths(statePath)
+			if err != nil {
+				return nil, unavailable
+			}
+			if code := scope.check(input.Path); code != "" {
+				return nil, code
+			}
+			mountInfo, err := os.Open("/proc/self/mountinfo")
+			if err != nil {
+				return nil, unavailable
+			}
+			defer mountInfo.Close()
+			scope.mounts, scope.devices, err = mountTable(mountInfo)
+			if err != nil {
+				return nil, unavailable
+			}
+		}
 		fd, err := unix.Openat2(unix.AT_FDCWD, root.Path, &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC,
 			Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
 		if err != nil {
 			return nil, errorCode(err)
 		}
 		defer unix.Close(fd)
+		scope.root = fd
 		switch action {
 		case "FILE_LIST":
-			return list(ctx, fd, input, root.Mode)
+			return scope.list(ctx, input, root.Mode)
 		case "FILE_STAT":
-			entry, code := statEntry(fd, input.Path, input.Path, root.Mode)
+			entry, code := scope.statEntry(fd, "", input.Path, input.Path, root.Mode)
 			return map[string]any{"entry": entry}, code
 		case "FILE_READ":
-			return read(fd, input.Path, root.Mode, policy.PreviewBytes)
+			return scope.read(input.Path, root.Mode, policy.PreviewBytes)
 		case "DIRECTORY_CREATE", "FILE_CREATE":
-			return create(ctx, fd, action, input, root.Mode)
+			return scope.create(ctx, action, input, root.Mode)
 		}
 	}
 	return nil, forbidden

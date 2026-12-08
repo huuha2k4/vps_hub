@@ -18,10 +18,13 @@ type Spec struct {
 	Run     Handler
 }
 
-type Executor map[string]Spec
+type Executor struct {
+	handlers  map[string]Spec
+	statePath string
+}
 
-func New(version string) Executor {
-	return Executor{
+func New(version, statePath string) Executor {
+	return Executor{statePath: statePath, handlers: map[string]Spec{
 		"SYSTEM_INFO": {15 * time.Second, func(ctx context.Context) (any, error) {
 			result, err := collector.SystemInfo(ctx)
 			if err != nil {
@@ -34,7 +37,7 @@ func New(version string) Executor {
 		"LIST_PROCESSES":  {15 * time.Second, collector.Processes},
 		"LIST_PORTS":      {15 * time.Second, collector.Ports},
 		"DETECT_SOFTWARE": {35 * time.Second, collector.Software},
-	}
+	}}
 }
 
 func (e Executor) Execute(parent context.Context, task client.Task) client.Result {
@@ -47,7 +50,7 @@ func (e Executor) Execute(parent context.Context, task client.Task) client.Resul
 		}
 		ctx, cancel := context.WithTimeout(parent, min(15*time.Second, time.Duration(task.TimeoutSeconds)*time.Second))
 		defer cancel()
-		data, code := files.Execute(ctx, task.Action, task.Payload)
+		data, code := files.Execute(ctx, task.Action, task.Payload, e.statePath)
 		if code != "" {
 			result.ErrorCode = code
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -63,7 +66,7 @@ func (e Executor) Execute(parent context.Context, task client.Task) client.Resul
 		result.Status, result.Result = "SUCCESS", json.RawMessage(encoded)
 		return result
 	}
-	spec, ok := e[task.Action]
+	spec, ok := e.handlers[task.Action]
 	if !ok {
 		result.ErrorCode = "UNSUPPORTED_ACTION"
 		return result

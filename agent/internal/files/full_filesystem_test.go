@@ -1,0 +1,112 @@
+package files
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestFullFilesystemOptIn(t *testing.T) {
+	workspace := fileFixture(t)
+	config := os.Getenv("VPSHUB_FILE_ROOTS_FILE")
+	ctx := context.Background()
+	runFixture(t, ctx, "FILE_LIST", request{Root: "filesystem"}, forbidden)
+	writeFixture(t, config, []byte("{\"roots\":[{\"id\":\"filesystem\",\"mode\":\"READ_WRITE\",\"path\":\"/\"}]}"))
+	runFixture(t, ctx, "FILE_ROOTS", request{}, unavailable)
+	writeFixture(t, config, []byte("{\"fullFilesystem\":true}"))
+	roots := runFixture(t, ctx, "FILE_ROOTS", request{}, "").(map[string]any)["roots"].([]map[string]string)
+	if len(roots) != 1 || roots[0]["id"] != "filesystem" || roots[0]["mode"] != "READ_WRITE" {
+		t.Fatalf("unexpected roots: %v", roots)
+	}
+	runFixture(t, ctx, "FILE_LIST", request{Root: "work"}, forbidden)
+
+	root := runFixture(t, ctx, "FILE_LIST", request{Root: "filesystem", Limit: 50, Hidden: true}, "").(map[string]any)
+	for _, entry := range root["entries"].([]Entry) {
+		switch entry.Name {
+		case "etc", "proc", "sys", "dev", "root", "run":
+			t.Fatalf("protected entry appeared: %q", entry.Name)
+		}
+	}
+	for _, candidate := range []string{"etc/passwd", "etc/ssh", "proc/self", "sys/kernel", "dev/null", "run/user", "var/lib/vpshub-agent", "home/demo/.ssh"} {
+		for _, action := range []string{"FILE_LIST", "FILE_STAT", "FILE_READ", "DIRECTORY_CREATE"} {
+			runFixture(t, ctx, action, request{Root: "filesystem", Path: candidate, Name: "probe"}, forbidden)
+		}
+	}
+
+	relative := strings.TrimPrefix(workspace, "/")
+	runFixture(t, ctx, "DIRECTORY_CREATE", request{Root: "filesystem", Path: relative, Name: "new"}, "")
+	runFixture(t, ctx, "FILE_CREATE", request{Root: "filesystem", Path: relative + "/new", Name: "note", Content: "example"}, "")
+	runFixture(t, ctx, "FILE_CREATE", request{Root: "filesystem", Path: relative + "/new", Name: "note"}, "FILE_ALREADY_EXISTS")
+	result := runFixture(t, ctx, "FILE_READ", request{Root: "filesystem", Path: relative + "/new/note"}, "").(map[string]any)
+	if result["content"] != "example" {
+		t.Fatal("full filesystem preview returned unexpected content")
+	}
+	writeFixture(t, filepath.Join(workspace, "example.txt"), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic fixture"))
+	runFixture(t, ctx, "FILE_READ", request{Root: "filesystem", Path: relative + "/example.txt"}, forbidden)
+	writeFixture(t, filepath.Join(workspace, "custom-state"), []byte("synthetic state"))
+	input, err := json.Marshal(request{Root: "filesystem", Path: relative + "/custom-state"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, code := Execute(ctx, "FILE_READ", input, filepath.Join(workspace, "custom-state")); code != forbidden {
+		t.Fatalf("custom identity was not protected: %q", code)
+	}
+	if err := os.Symlink("/etc", filepath.Join(workspace, "link")); err != nil {
+		t.Fatal(err)
+	}
+	runFixture(t, ctx, "FILE_STAT", request{Root: "filesystem", Path: relative + "/link"}, "")
+	input, err = json.Marshal(request{Root: "filesystem", Path: relative + "/link/debian_version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, code := Execute(ctx, "FILE_READ", input, ""); code != forbidden && code != "FILE_NOT_DIRECTORY" {
+		t.Fatalf("symlink did not stop traversal: %q", code)
+	}
+}
+
+func TestFilesystemMountPolicy(t *testing.T) {
+	info := strings.Join([]string{
+		"1 0 1:1 / / ro - ext4 /dev/root rw",
+		"2 1 1:1 /srv/data /srv/data rw - ext4 /dev/root rw",
+		"3 1 1:1 /etc /srv/alias rw - ext4 /dev/root rw",
+		"4 1 8:1 / /mnt/data rw - xfs /dev/other rw",
+		"5 1 0:5 / /mnt/system rw - proc proc rw",
+		"6 1 8:2 / /mnt/cache rw - ext4 /dev/cache rw",
+		"7 1 8:2 / /mnt/duplicate rw - ext4 /dev/cache rw",
+	}, "\n")
+	mounts, devices, err := mountTable(strings.NewReader(info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := fileScope{full: true, mounts: mounts, devices: devices}
+	for _, item := range []struct {
+		mount   uint64
+		name    string
+		allowed bool
+	}{
+		{2, "/srv/data", true}, {3, "/srv/alias", false}, {4, "/mnt/data", true}, {5, "/mnt/system", false},
+		{6, "/mnt/cache", false}, {7, "/mnt/duplicate", false}, {4, "/elsewhere", false}, {8, "/unseen", false},
+	} {
+		if got := scope.permitsMount(1, item.mount, item.name); got != item.allowed {
+			t.Errorf("permitsMount(%s) = %v", item.name, got)
+		}
+	}
+}
+
+func TestUnprivilegedFilesystemMount(t *testing.T) {
+	mount := os.Getenv("VPSHUB_FILES_TEST_MOUNT")
+	if mount == "" || os.Geteuid() == 0 {
+		t.Skip("run as the unprivileged user of the dedicated Linux mount fixture")
+	}
+	ctx := context.Background()
+	relative := strings.TrimPrefix(mount, "/")
+	runFixture(t, ctx, "FILE_LIST", request{Root: "filesystem", Path: relative}, "")
+	runFixture(t, ctx, "FILE_CREATE", request{Root: "filesystem", Path: relative, Name: "new", Content: "sample"}, "")
+	runFixture(t, ctx, "DIRECTORY_CREATE", request{Root: "filesystem", Path: relative, Name: "sub"}, "")
+	runFixture(t, ctx, "FILE_READ", request{Root: "filesystem", Path: relative + "/new"}, "")
+	runFixture(t, ctx, "FILE_READ", request{Root: "filesystem", Path: relative + "/private"}, forbidden)
+	runFixture(t, ctx, "FILE_CREATE", request{Root: "filesystem", Path: relative + "/readonly", Name: "blocked"}, forbidden)
+}

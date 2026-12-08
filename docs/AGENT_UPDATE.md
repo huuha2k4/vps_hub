@@ -6,6 +6,8 @@ Khi nâng cấp từ 0.2.1 lên 0.3.0, Agent giữ nguyên danh tính HTTPS, Age
 
 Phase 3.1 dùng Agent v0.4.0. Nâng cấp tại chỗ bằng installer giữ Agent ID, Server ID, identity và credential MQTT đang lưu. File Manager mặc định chưa có workspace. Quản trị viên cấp quyền trên VPS sau khi nâng cấp theo [hướng dẫn quyền Linux](FILE_MANAGER_SECURITY.md). Agent v0.3.x tiếp tục chạy monitoring.
 
+Full Filesystem Access yêu cầu v0.4.1 và chỉ có hiệu lực khi quản trị viên bật `fullFilesystem` trên VPS. Dùng installer có xác minh chữ ký để nâng cấp khi phiên bản đã được phát hành. [Hướng dẫn bật chế độ và quyền systemd](FILE_MANAGER_SECURITY.md#full-filesystem-access)
+
 ## Phát hành có chữ ký
 
 Build ứng viên Phase 3.1 từ `agent/` bằng `VERSION=0.4.0 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte. Chuẩn bị release ở trạng thái Draft sau khi kiểm thử đạt và giữ cơ chế phát hiện bản phát hành GitHub hiện hành.

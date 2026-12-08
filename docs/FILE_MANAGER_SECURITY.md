@@ -2,6 +2,31 @@
 
 Agent đọc `/etc/vpshub-agent/file-roots.json` cho từng thao tác. File cấu hình phải là regular file thuộc root, có quyền đọc cho nhóm Agent và chỉ root được sửa. Danh sách mặc định rỗng. Workspace nên nằm dưới cha ổn định do root quản lý, trên filesystem cục bộ. Giữ quyền đổi tên hoặc di chuyển workspace ngoài phạm vi user không tin cậy. Dữ liệu hay thay đổi nên đặt ở workspace chuyên dụng với ranh giới filesystem riêng nếu có thể.
 
+## Full Filesystem Access
+
+Chế độ này yêu cầu Agent v0.4.1 trở lên. Agent v0.4.0 từ chối cấu hình workspace có `path` là `/`. Trên bản hỗ trợ, chạy `sudoedit /etc/vpshub-agent/file-roots.json` và thêm `"fullFilesystem": true` vào object JSON hiện có. Có thể giữ danh sách `roots` để trở lại chế độ workspace sau này. Ví dụ tối thiểu:
+
+```json
+{
+  "fullFilesystem": true
+}
+```
+
+```sh
+sudo chown root:vpshub-agent /etc/vpshub-agent/file-roots.json
+sudo chmod 0640 /etc/vpshub-agent/file-roots.json
+```
+
+Mở lại tab File Manager để lấy root `/filesystem`, alias của `/` trong mount namespace của Agent. Đổi `fullFilesystem` thành `false` hoặc bỏ trường này để khôi phục cấu hình workspace khi thao tác tiếp theo bắt đầu. Nếu cần thu hồi cả thao tác đang chạy, dừng service trước khi sửa cấu hình.
+
+Agent dùng quyền Linux và sandbox systemd đang có. `ProtectSystem=strict` giữ phần lớn hệ thống chỉ đọc. Khi cần tạo mục ở một vị trí sandbox đang khóa, dùng `ReadWritePaths=/đường/dẫn/cụ/thể` trong drop-in cho thư mục Agent đã có quyền Linux. `ProtectHome=yes` mặc định ẩn home. Khi thực sự cần đọc home, quản trị viên có thể đặt `ProtectHome=read-only` trong drop-in, vẫn giữ quyền truy cập Linux của user dịch vụ. Giữ `User=vpshub-agent`, `NoNewPrivileges=yes` và capability rỗng. [Tài liệu systemd trên Ubuntu](https://manpages.ubuntu.com/manpages/noble/man5/systemd.exec.5.html)
+
+Full Filesystem Access chặn cây xác thực và hệ thống như `/etc`, `/root`, `/run`, `/boot`, journal/log, state và cấu hình Agent, cùng `/proc`, `/sys`, `/dev`. Kể cả khi Agent có đường dẫn identity tùy chỉnh, đường dẫn đó và đích đã resolve bị loại. Tên credential phổ biến và marker khóa riêng trong preview văn bản cũng được chặn. Quy tắc theo tên và marker không nhận diện được mọi bí mật trong file có tên hoặc định dạng tùy ý. Đặt các bí mật như vậy ngoài quyền đọc của user Agent hoặc dùng workspace giới hạn.
+
+Agent có thể đi vào filesystem dữ liệu cục bộ thông dụng nếu mount đủ điều kiện. Agent kiểm tra mount ID của descriptor, nguồn và đích trong `mountinfo`. Bind mount đổi cây, mount trùng nguồn, filesystem đặc biệt và mount không xác minh được bị từ chối. Remount cùng backing path phục vụ sandbox systemd vẫn chịu quyền hiệu lực. Symlink hiện metadata nếu được phép và không được đi theo. Các kernel thiếu kiểm tra mount ID sẽ báo lỗi thay vì nới quy tắc. [Linux mountinfo](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)
+
+## Workspace giới hạn
+
 Ví dụ tạo một workspace mới. Nếu dùng thư mục dự án có sẵn, xác định chính xác UID/GID và chỉ cấp quyền cần thiết ở vị trí đó ngay trên VPS.
 
 ```sh
