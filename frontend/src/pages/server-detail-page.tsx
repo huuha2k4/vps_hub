@@ -26,9 +26,11 @@ import {
   Trash2,
   Upload,
   Wifi,
+  X,
   XCircle,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { isAxiosError } from 'axios';
 import { Link, useParams } from 'react-router-dom';
 import { EditServerModal } from '../components/edit-server-modal';
@@ -77,6 +79,7 @@ function ServerDetail({ id }: { id: string }) {
   const [enrollment, setEnrollment] = useState<EnrollmentInfo | null>(null);
   const [confirmAction, setConfirmAction] = useState<'revoke' | 'disable' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
 
   const [instructions, setInstructions] = useState<AgentInstruction | null>(null);
 
@@ -107,13 +110,25 @@ function ServerDetail({ id }: { id: string }) {
     },
   });
 
+  const succeeded = runner.task?.status === 'SUCCESS' && !runner.error && !actionError;
+  useEffect(() => {
+    if (!succeeded) return;
+    const timer = window.setTimeout(() => setNoticeDismissed(true), 4500);
+    return () => window.clearTimeout(timer);
+  }, [succeeded, runner.task]);
+
+  function showActionError(error: unknown, fallback: string) {
+    setActionError(getApiErrorMessage(error, fallback));
+    setNoticeDismissed(false);
+  }
+
   const renewMutation = useMutation({
     mutationFn: () => renewRegistrationToken(id),
     onSuccess: (data) => {
       setActionError(null);
       setEnrollment(data);
     },
-    onError: (err) => setActionError(getApiErrorMessage(err, 'Không thể cấp lại token đăng ký.')),
+    onError: (err) => showActionError(err, 'Không thể cấp lại token đăng ký.'),
   });
 
   const revokeMutation = useMutation({
@@ -128,7 +143,7 @@ function ServerDetail({ id }: { id: string }) {
       queryClient.invalidateQueries({ queryKey: ['agents'] });
       queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
     },
-    onError: (err) => setActionError(getApiErrorMessage(err, 'Không thể thu hồi Agent.')),
+    onError: (err) => showActionError(err, 'Không thể thu hồi Agent.'),
   });
 
   const disableMutation = useMutation({
@@ -143,7 +158,7 @@ function ServerDetail({ id }: { id: string }) {
       queryClient.invalidateQueries({ queryKey: ['agents'] });
       queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
     },
-    onError: (err) => setActionError(getApiErrorMessage(err, 'Không thể vô hiệu hóa máy chủ.')),
+    onError: (err) => showActionError(err, 'Không thể vô hiệu hóa máy chủ.'),
   });
 
   if (serverQuery.isPending) {
@@ -192,6 +207,7 @@ function ServerDetail({ id }: { id: string }) {
   const triggerAction = (action: AgentAction) => {
     if (collectDisabled) return;
     setActionError(null);
+    setNoticeDismissed(false);
     void runner.trigger(action);
   };
 
@@ -270,27 +286,25 @@ function ServerDetail({ id }: { id: string }) {
 
       </div>
 
-      {/* Async Task Status Banner */}
-      {(runner.task || runner.isRunning || runner.error || actionError) && (
+      {!noticeDismissed && (runner.task || runner.status !== 'idle' || runner.error || actionError) && createPortal(
         <div
-          role="status"
-          className={`flex flex-col gap-2 rounded-xl border px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${
+          className={`fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-40 space-y-2 rounded-xl border px-3.5 py-3 text-xs shadow-lg sm:right-5 sm:left-auto sm:w-80 ${
             runner.error || runner.timedOutClient || actionError || runner.task?.status === 'FAILED' || runner.task?.status === 'TIMEOUT'
-              ? 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
-              : runner.task?.status === 'SUCCESS'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
-                : 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200'
+              ? 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-950 dark:text-rose-300'
+              : succeeded
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950 dark:text-emerald-300'
+                : 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-500/30 dark:bg-slate-900 dark:text-blue-200'
           }`}
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-start gap-2.5">
             {runner.isRunning ? (
-              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-            ) : runner.task?.status === 'SUCCESS' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+            ) : succeeded ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             ) : (
-              <AlertCircle className="h-4 w-4 shrink-0" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             )}
-            <div>
+            <div role="status" className="min-w-0 flex-1 break-words">
               {actionError || runner.error ? (
                 <span>{actionError ?? runner.error}</span>
               ) : runner.timedOutClient ? (
@@ -305,9 +319,15 @@ function ServerDetail({ id }: { id: string }) {
                 </div>
               ) : <span>Đang gửi yêu cầu thu thập…</span>}
             </div>
+            {!runner.isRunning && <button type="button" aria-label="Đóng thông báo" onClick={() => {
+              setNoticeDismissed(true);
+              setActionError(null);
+            }} className="inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10">
+              <X className="size-4" aria-hidden="true" />
+            </button>}
           </div>
 
-          <div className="flex items-center gap-2">
+          {(runner.isRunning || (runner.task && runner.task.status !== 'SUCCESS' && canRunActions)) && <div className="flex items-center gap-2 pl-6">
             {runner.isRunning && (
               <button
                 type="button"
@@ -327,8 +347,9 @@ function ServerDetail({ id }: { id: string }) {
                 <span>Thử lại</span>
               </button>
             )}
-          </div>
-        </div>
+          </div>}
+        </div>,
+        document.body,
       )}
 
       {/* Tabs */}
