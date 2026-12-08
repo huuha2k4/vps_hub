@@ -6,9 +6,12 @@ export type FileRoot = { id: string; mode: 'READ_ONLY' | 'READ_WRITE' };
 export type FileEntry = {
   name: string; path: string; type: 'file' | 'directory' | 'symlink' | 'special'; size: number;
   modifiedAt: string; mode: string; owner: string | null; group: string | null; hidden: boolean; readable: boolean; writable: boolean;
+  actions?: { edit: boolean; copy: boolean; change: boolean; destination: boolean };
 };
 export type FileList = { entries: FileEntry[]; total: number; directory: FileEntry };
 export type FilePreview = { entry: FileEntry; content: string };
+export type FileEdit = FilePreview & { revision: string };
+export type FileTransfer = 'FILE_RENAME' | 'FILE_COPY' | 'FILE_MOVE' | 'FILE_DUPLICATE';
 type Location = { root: string; path: string };
 type Requests = {
   FILE_ROOTS: Record<string, never>;
@@ -17,14 +20,29 @@ type Requests = {
   FILE_READ: Location;
   DIRECTORY_CREATE: Location & { name: string };
   FILE_CREATE: Location & { name: string; content: string };
+  FILE_EDIT: Location;
+  FILE_SAVE: Location & { content: string; revision: string };
+  FILE_RENAME: Location & { destination: string };
+  FILE_COPY: Location & { destination: string };
+  FILE_MOVE: Location & { destination: string };
+  FILE_DUPLICATE: Location & { destination: string };
+  FILE_DELETE: { root: string; paths: string[] };
 };
 type Results = {
   FILE_ROOTS: { roots: FileRoot[] }; FILE_LIST: FileList; FILE_STAT: { entry: FileEntry }; FILE_READ: FilePreview;
   DIRECTORY_CREATE: { entry: FileEntry }; FILE_CREATE: { entry: FileEntry };
+  FILE_EDIT: FileEdit; FILE_SAVE: { revision: string };
+  FILE_RENAME: { count: number }; FILE_COPY: { count: number }; FILE_MOVE: { count: number };
+  FILE_DUPLICATE: { count: number }; FILE_DELETE: { count: number };
 };
 type FileTask<A extends keyof Requests> = { id: string; status: TaskStatus; error_message: string | null; result: Results[A] | null };
+export class FileTaskError extends Error {
+  constructor(public readonly code: string) { super(taskMessages[code] ?? 'Thao tác tệp chưa hoàn tất.'); }
+}
 
 const taskMessages: Record<string, string> = {
+  FILE_PARTIAL_FAILURE: 'Một số mục đã bị xóa trước khi gặp lỗi. Kiểm tra thư mục trước khi thực hiện tiếp.',
+  FILE_OPERATION_LIMIT: 'Thao tác vượt giới hạn 1.000 mục hoặc 64 MiB sao chép. Hãy chia nhỏ thao tác.',
   FILE_FORBIDDEN: 'Agent không có quyền truy cập đường dẫn này. Kiểm tra quyền Linux và chế độ workspace qua SSH.',
   FILE_INVALID_PATH: 'Đường dẫn hoặc tên không hợp lệ.', FILE_NOT_FOUND: 'Tệp hoặc thư mục không còn tồn tại.',
   FILE_ALREADY_EXISTS: 'Tên này đã tồn tại. Chọn tên khác.', FILE_NOT_DIRECTORY: 'Đường dẫn không phải thư mục.',
@@ -48,7 +66,7 @@ function delay(ms: number, signal: AbortSignal) {
 export async function runFileTask<A extends keyof Requests>(serverId: string, action: A, input: Requests[A], signal: AbortSignal,
   onStatus?: (status: TaskStatus) => void): Promise<Results[A]> {
   const path = `/servers/${serverId}/files/tasks`;
-  const isWrite = action === 'FILE_CREATE' || action === 'DIRECTORY_CREATE';
+  const isWrite = !(['FILE_ROOTS', 'FILE_LIST', 'FILE_STAT', 'FILE_READ', 'FILE_EDIT'] as const as readonly string[]).includes(action);
   const deadline = Date.now() + 660_000;
   let queued = false;
   try {
@@ -61,20 +79,20 @@ export async function runFileTask<A extends keyof Requests>(serverId: string, ac
     while (task.status === 'PENDING' || task.status === 'RUNNING') {
       onStatus?.(task.status);
       const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error(isWrite ? taskMessages.FILE_WRITE_OUTCOME_UNKNOWN : 'Hết thời gian chờ Agent phản hồi.');
+      if (remaining <= 0) throw new FileTaskError(isWrite ? 'FILE_WRITE_OUTCOME_UNKNOWN' : 'TASK_TIMEOUT');
       await delay(Math.min(wait, remaining), signal);
       if (Date.now() >= deadline) continue;
       ({ data: { data: task } } = await api.get<ApiSuccess<FileTask<A>>>(`${path}/${task.id}`, { signal }));
       wait = Math.min(30_000, Math.round(wait * 1.55));
     }
     if (task.status !== 'SUCCESS' || !task.result) {
-      throw new Error(taskMessages[task.error_message ?? ''] ?? `Thao tác tệp chưa hoàn tất (${task.status}).`);
+      throw new FileTaskError(task.error_message ?? 'UNKNOWN_FILE_TASK');
     }
     return task.result;
   } catch (error) {
     if (signal.aborted) throw error;
     if (!isAxiosError(error)) throw error;
-    if (isWrite && (queued || !error.response || error.response.status >= 500)) throw new Error(taskMessages.FILE_WRITE_OUTCOME_UNKNOWN);
+    if (isWrite && (queued || !error.response || error.response.status >= 500)) throw new FileTaskError('FILE_WRITE_OUTCOME_UNKNOWN');
     throw new Error(getApiErrorMessage(error, 'Không thể hoàn tất thao tác tệp.'));
   }
 }

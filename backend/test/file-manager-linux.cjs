@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFile, spawn } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const { mkdir, mkdtemp, readFile, rm, rmdir } = require('node:fs/promises');
 const { createServer } = require('node:https');
@@ -12,6 +12,7 @@ const wait = ms => new Promise(done => setTimeout(done, ms));
 const image = 'golang:1.25-bookworm';
 
 async function exerciseLinuxFileManager({ app, at, call, access, password }) {
+  const advanced = process.env.VPSHUB_FILE_ADVANCED === '1';
   const root = resolve(__dirname, '../..');
   const scratch = resolve(root, 'backend/.test-db');
   await mkdir(scratch, { recursive: true });
@@ -22,6 +23,7 @@ async function exerciseLinuxFileManager({ app, at, call, access, password }) {
   const containers = [];
   let server, browser, vite;
   const agentResponses = [];
+  const requestsByAgent = new Map();
   try {
     await exec('docker', ['run', '--rm', '--mount', 'type=bind,source=' + certs + ',target=/tls', image,
       'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', '/tls/key.pem', '-out', '/tls/ca.pem',
@@ -30,7 +32,14 @@ async function exerciseLinuxFileManager({ app, at, call, access, password }) {
     server = createServer({ key: await readFile(resolve(certs, 'key.pem')), cert: await readFile(resolve(certs, 'ca.pem')) },
       (request, response) => {
         const route = request.url?.replace(/\b[a-f0-9-]{36}\b/g, ':id');
-        response.on('finish', () => agentResponses.push([route, response.statusCode]));
+        response.on('finish', () => {
+          agentResponses.push([route, response.statusCode]);
+          const token = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+          if (token && route?.startsWith('/api/agent/')) {
+            const hash = createHash('sha256').update(token).digest('hex');
+            requestsByAgent.set(hash, (requestsByAgent.get(hash) ?? 0) + 1);
+          }
+        });
         handler(request, response);
       });
     server.listen(0, '0.0.0.0');
@@ -41,7 +50,7 @@ async function exerciseLinuxFileManager({ app, at, call, access, password }) {
     const prepare = 'mkdir -p /sandbox/work/sub /sandbox/state-old /sandbox/state-new && printf "%s" "$1" > /sandbox/policy.json'
       + ' && chmod 0644 /sandbox/policy.json && printf "const fixture = true;\n" > /sandbox/work/sub/example.ts'
       + ' && touch /sandbox/work/.hidden /sandbox/work/alpha.txt && printf "\\0" > /sandbox/work/binary'
-      + ' && chmod 0600 /sandbox/work/binary && chmod 0770 /sandbox/work && chown 65532:65532 /sandbox/work /sandbox/work/sub /sandbox/state-old /sandbox/state-new';
+      + ' && chmod 0600 /sandbox/work/binary && chmod 0750 /sandbox/work && chown 65532:65532 /sandbox/work /sandbox/work/sub /sandbox/work/sub/example.ts /sandbox/state-old /sandbox/state-new';
     await exec('docker', ['run', '--rm', ...disk, image, 'sh', '-c', prepare, 'fixture', policy]);
     const start = async (label, artifact) => {
       const enrolled = await call('/servers', { at, method: 'POST', access, body: { name: 'Linux file fixture ' + label } });
@@ -60,8 +69,8 @@ async function exerciseLinuxFileManager({ app, at, call, access, password }) {
       containers.push(id);
       return { id, serverId };
     };
-    const old = await start('old', 'agent/dist');
-    const current = await start('new', 'agent/dist/phase31-test');
+    const old = await start('old', advanced ? 'agent/dist/phase31-fs042' : 'agent/dist');
+    const current = await start('new', advanced ? 'agent/dist/v0.5.0' : 'agent/dist/phase31-test');
     const route = '/servers/' + current.serverId;
     const snapshot = ({ serverId }) => call('/servers/' + serverId + '/snapshots', { at, access });
     for (const agent of [old, current]) {
@@ -73,17 +82,25 @@ async function exerciseLinuxFileManager({ app, at, call, access, password }) {
       assert.ok(ready, 'Agent did not finish initial monitoring');
     }
     const stats = async ({ id }) => {
-      const { stdout } = await exec('docker', ['exec', id, 'sh', '-c', 'grep -E "VmRSS|VmHWM" /proc/1/status; head -n 1 /sys/fs/cgroup/cpu.stat']);
-      const [rssKiB, peakKiB, cpuUsec] = stdout.trim().split(/\r?\n/).map(line => Number(line.match(/\d+/)[0]));
-      return { rssKiB, peakKiB, cpuUsec };
+      const { stdout } = await exec('docker', ['exec', id, 'sh', '-c', 'grep -E "VmRSS|VmHWM" /proc/1/status; head -n 1 /sys/fs/cgroup/cpu.stat; cat /sys/class/net/eth0/statistics/rx_bytes /sys/class/net/eth0/statistics/tx_bytes']);
+      const [rssKiB, peakKiB, cpuUsec, rx, tx] = stdout.trim().split(/\r?\n/).map(line => Number(line.match(/\d+/)[0]));
+      return { rssKiB, peakKiB, cpuUsec, rx, tx };
     };
     const sampleSeconds = Number(process.env.VPSHUB_FILE_IDLE_SECONDS ?? 0);
     if (sampleSeconds > 0) {
+      const { Database } = require('../dist/src/database/database.module.js');
+      const hashes = await Promise.all([old, current].map(async agent =>
+        (await app.get(Database).agents.findFirstOrThrow({ where: { server_id: agent.serverId }, select: { token_hash: true } })).token_hash));
+      const counts = () => hashes.map(hash => requestsByAgent.get(hash) ?? 0);
       const before = await Promise.all([stats(old), stats(current)]);
+      const httpBefore = counts();
       await wait(sampleSeconds * 1000);
+      const httpAfter = counts();
       const after = await Promise.all([stats(old), stats(current)]);
-      console.log('Phase 3.1 Agent idle', JSON.stringify(after.map((data, index) =>
-        ({ seconds: sampleSeconds, rssKiB: data.rssKiB, cpuUsec: data.cpuUsec - before[index].cpuUsec }))));
+      console.log('Agent idle', JSON.stringify(after.map((data, index) =>
+        ({ agent: index === 0 ? 'before' : 'after', seconds: sampleSeconds,
+          httpRequests: httpAfter[index] - httpBefore[index], rssKiB: data.rssKiB, cpuUsec: data.cpuUsec - before[index].cpuUsec,
+          rxBytes: data.rx - before[index].rx, txBytes: data.tx - before[index].tx }))));
     }
     if (process.env.VPSHUB_PLAYWRIGHT_MODULE) {
       const { chromium } = require(process.env.VPSHUB_PLAYWRIGHT_MODULE);
@@ -138,11 +155,14 @@ async function exerciseLinuxFileManager({ app, at, call, access, password }) {
       await search.press('Enter');
       await page.getByRole('button', { name: 'sub', exact: true }).click();
       await page.getByRole('button', { name: 'Xem example.ts' }).click();
+      const viewer = page.locator('section[aria-label="File Manager"] [role="tabpanel"]');
+      await viewer.getByText('TypeScript', { exact: false }).waitFor();
+      await viewer.getByRole('textbox', { name: 'Tìm trong nội dung' }).fill('fixture');
+      await viewer.getByRole('button', { name: 'Kết quả tiếp' }).click();
+      const text = viewer.getByRole('textbox', { name: 'Nội dung tệp' });
+      assert.equal(await text.evaluate(element => element.value.slice(element.selectionStart, element.selectionEnd)), 'fixture');
+      await viewer.getByRole('button', { name: 'Về danh sách thư mục' }).click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByText('TypeScript', { exact: false }).waitFor();
-      await dialog.getByRole('textbox', { name: 'Tìm trong nội dung' }).fill('fixture');
-      await dialog.getByText(/fixture =/).waitFor();
-      await dialog.getByRole('button', { name: 'Đóng' }).click();
       await page.getByRole('navigation', { name: 'Đường dẫn thư mục' }).getByRole('button', { name: 'workspace', exact: true }).click();
       await page.getByRole('button', { name: 'Thư mục mới', exact: true }).click();
       await dialog.getByRole('textbox', { name: 'Tên', exact: true }).fill('created-by-browser');
@@ -189,6 +209,17 @@ async function exerciseLinuxFileManager({ app, at, call, access, password }) {
       assert.equal((await task('FILE_READ', { ...root, path: 'binary' })).error_message, 'FILE_FORBIDDEN');
       assert.equal((await task('DIRECTORY_CREATE', { ...root, name: 'fresh' })).status, 'SUCCESS');
       assert.equal((await task('FILE_CREATE', { ...root, path: 'fresh', name: 'note', content: 'unprivileged' })).status, 'SUCCESS');
+      if (advanced) {
+        const open = await task('FILE_EDIT', { ...root, path: 'sub/example.ts' });
+        assert.equal(open.result.entry.writable, true);
+        const edited = { ...root, path: 'sub/example.ts', revision: open.result.revision, content: 'x'.repeat(64 * 1024) };
+        assert.equal((await task('FILE_SAVE', edited)).status, 'SUCCESS');
+        assert.equal((await task('FILE_SAVE', edited)).error_message, 'FILE_CHANGED');
+        assert.equal((await task('FILE_DUPLICATE', { ...root, path: 'sub', destination: 'copy' })).status, 'SUCCESS');
+        assert.equal((await task('FILE_MOVE', { ...root, path: 'copy/example.ts', destination: 'fresh/edited.ts' })).status, 'SUCCESS');
+        assert.equal((await task('FILE_RENAME', { ...root, path: 'fresh/edited.ts', destination: 'fresh/renamed.ts' })).status, 'SUCCESS');
+        assert.equal((await task('FILE_DELETE', { root: root.root, paths: ['fresh', 'copy'] })).result.count, 2);
+      }
     }
   } catch (error) {
     console.error('Isolated Agent HTTP status', JSON.stringify(agentResponses));

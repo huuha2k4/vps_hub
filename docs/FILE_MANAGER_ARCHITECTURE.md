@@ -13,3 +13,9 @@ Schema hiện tại hỗ trợ cả sáu action qua cột chuỗi `agent_tasks.a
 Mỗi lượt liệt kê đọc tên ngay dưới thư mục, dừng ở 12.000 mục, sắp xếp tên và lấy metadata cho tối đa 50 mục của trang. Tên thay đổi trong lúc duyệt có thể làm dịch trang. Preview UTF-8 có hard limit 256 KiB và nội dung tạo file tối đa 2 KiB. Mỗi thao tác ghi được cấp tối đa một lease. Khi mất kết quả, giao diện hướng người dùng làm mới để kiểm tra.
 
 Xem [API](FILE_MANAGER_API.md), [cấu hình Linux và giới hạn](FILE_MANAGER_SECURITY.md) và [benchmark](FILE_MANAGER_BENCHMARK.md).
+
+## Phase 3.2
+
+Backend và Agent phân luồng các thao tác nâng cao theo phiên bản v0.5.0. Agent cũ tiếp tục nhận các action đã hỗ trợ. Các action mới dùng cột `agent_tasks.action` hiện có và giữ một lease mỗi task ghi. PostgreSQL lưu trạng thái và audit theo ID, loại thao tác và kết quả. Redis giữ tham số, bản chỉnh sửa và kết quả tạm theo TTL 720/180 giây. MQTT đánh thức Agent, tiếp theo HTTPS xác thực để nhận task và nộp kết quả. Fallback kết nối, nhịp heartbeat và polling tiếp tục theo cấu hình hiện có.
+
+Vùng bên phải dùng một editor tải theo nhu cầu cho cả chế độ đọc và sửa. Nội dung đã tải, revision và bản nháp của từng tab nằm trong bộ nhớ của phiên File Manager cho VPS đó. Chuyển tab hoặc quay lại danh sách giữ nguyên tab đang mở và không cần đọc lại tệp. Đổi VPS giải phóng nội dung và clipboard cũ. Khi lưu nội dung, File Manager chỉ làm mới metadata của thư mục hiện tại nếu nó chứa tệp vừa lưu. Các thao tác đổi cấu trúc thư mục vô hiệu hóa cache cây liên quan, các nhánh được tải lại khi mở. Thao tác ghi và xóa dùng yêu cầu rõ ràng của người dùng và tối đa một lần cấp lease.

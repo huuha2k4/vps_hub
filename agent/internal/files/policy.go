@@ -39,20 +39,32 @@ type policy struct {
 }
 
 type request struct {
-	Root    string `json:"root"`
-	Path    string `json:"path"`
-	Page    int    `json:"page"`
-	Limit   int    `json:"limit"`
-	Search  string `json:"search"`
-	Hidden  bool   `json:"hidden"`
-	Sort    string `json:"sort"`
-	Name    string `json:"name"`
-	Content string `json:"content"`
+	Root        string   `json:"root"`
+	Path        string   `json:"path"`
+	Page        int      `json:"page"`
+	Limit       int      `json:"limit"`
+	Search      string   `json:"search"`
+	Hidden      bool     `json:"hidden"`
+	Sort        string   `json:"sort"`
+	Name        string   `json:"name"`
+	Content     string   `json:"content"`
+	Revision    string   `json:"revision"`
+	Destination string   `json:"destination"`
+	Paths       []string `json:"paths"`
 }
 
 func IsAction(action string) bool {
 	switch action {
-	case "FILE_ROOTS", "FILE_LIST", "FILE_STAT", "FILE_READ", "DIRECTORY_CREATE", "FILE_CREATE":
+	case "FILE_ROOTS", "FILE_LIST", "FILE_STAT", "FILE_READ", "DIRECTORY_CREATE", "FILE_CREATE",
+		"FILE_EDIT", "FILE_SAVE", "FILE_RENAME", "FILE_COPY", "FILE_MOVE", "FILE_DUPLICATE", "FILE_DELETE":
+		return true
+	}
+	return false
+}
+
+func IsWrite(action string) bool {
+	switch action {
+	case "DIRECTORY_CREATE", "FILE_CREATE", "FILE_SAVE", "FILE_RENAME", "FILE_COPY", "FILE_MOVE", "FILE_DUPLICATE", "FILE_DELETE":
 		return true
 	}
 	return false
@@ -79,7 +91,7 @@ func sensitive(name string) bool {
 	case ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git", ".netrc", ".npmrc", "identity.json", "mqtt.json", "agent.env":
 		return true
 	}
-	return lower == ".env" || (strings.HasPrefix(lower, ".env.") && lower != ".env.example") ||
+	return strings.HasPrefix(lower, stagePrefix) || lower == ".env" || (strings.HasPrefix(lower, ".env.") && lower != ".env.example") ||
 		strings.HasSuffix(lower, ".key") || strings.HasSuffix(lower, ".pem") || strings.HasPrefix(lower, "id_rsa") || strings.HasPrefix(lower, "id_ed25519")
 }
 

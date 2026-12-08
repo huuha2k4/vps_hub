@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,59 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestListSortsAllEntriesBeforePaging(t *testing.T) {
+	root := fileFixture(t)
+	folders := []string{".Folder2", ".folder10", "Alpha", "folder2", "Folder10", "zeta"}
+	files := []string{".file2", ".File10", "Aa.txt", "Alias", "note2.txt", "Note10.txt"}
+	for _, name := range folders {
+		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range files {
+		if name == "Alias" {
+			if err := os.Symlink("Alpha", filepath.Join(root, name)); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		writeFixture(t, filepath.Join(root, name), nil)
+	}
+	check := func(direction string, hidden bool, want []string, limit int) {
+		t.Helper()
+		var names []string
+		// Include a page beyond the end and use a page size that straddles the group boundary.
+		for page := 1; page <= (len(want)+limit-1)/limit+1; page++ {
+			data := runFixture(t, context.Background(), "FILE_LIST", request{
+				Root: "work", Sort: direction, Hidden: hidden, Page: page, Limit: limit,
+			}, "").(map[string]any)
+			if data["total"] != len(want) {
+				t.Fatalf("wrong total for %q: %v", direction, data["total"])
+			}
+			for _, entry := range data["entries"].([]Entry) {
+				names = append(names, entry.Name)
+			}
+		}
+		if !slices.Equal(names, want) {
+			t.Fatalf("order %q: got %q, want %q", direction, names, want)
+		}
+	}
+	check("", false, append(slices.Clone(folders[2:]), files[2:]...), 3)
+	check("asc", true, append(slices.Clone(folders), files...), 4)
+	slices.Reverse(folders)
+	slices.Reverse(files)
+	check("desc", true, append(slices.Clone(folders), files...), 4)
+}
+
+func TestCompareNaturalHandlesLongAndPaddedNumbers(t *testing.T) {
+	if compareNatural("folder99999999999999999999999", "folder100000000000000000000000") >= 0 {
+		t.Fatal("digit runs must be compared without integer overflow")
+	}
+	if compareNatural("file0002part3", "file2part10") >= 0 || compareNatural("file0002", "file2") != 0 {
+		t.Fatal("numeric padding must not change the numeric value")
+	}
+}
 
 func writeFixture(t testing.TB, name string, data []byte) {
 	t.Helper()

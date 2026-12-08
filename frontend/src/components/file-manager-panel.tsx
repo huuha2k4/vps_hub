@@ -7,9 +7,10 @@ import { AgentInstructionDialog } from './agent-version';
 
 const FileManager = lazy(() => import('./file-manager'));
 
-export function FileManagerPanel({ server, agentQuery }: {
+export function FileManagerPanel({ server, agentQuery, onDirtyChange }: {
   server: ServerItem;
   agentQuery: UseQueryResult<AgentInfo | null>;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [showUpdate, setShowUpdate] = useState(false);
   const agent = agentQuery.data;
@@ -33,6 +34,6 @@ export function FileManagerPanel({ server, agentQuery }: {
   if (!agent.fileManagerAvailable) return <p role="alert" className={text}>File Manager cần Redis để truyền kết quả. Vui lòng thử lại sau.</p>;
 
   return <Suspense fallback={<p role="status" className={text}>Đang mở Tệp & Thư mục…</p>}>
-    <FileManager key={server.id} serverId={server.id} />
+    <FileManager key={server.id} serverId={server.id} advanced={agent.advancedFileManagerSupported === true} onDirtyChange={onDirtyChange} />
   </Suspense>;
 }

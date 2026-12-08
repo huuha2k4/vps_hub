@@ -33,3 +33,16 @@ RSS và CPU là mẫu ngắn sau khi cả hai binary đã hoàn tất monitoring
 Số liệu HTTP, Redis và PostgreSQL lấy từ bài thử `FILE_READ` qua backend với PostgreSQL 17 và Redis 7 thật, qua REST adapter cục bộ. Lệnh Redis ở bước xếp hàng gồm một lần giới hạn tần suất và một lần ghi input. Mong đợi cùng đường đi khi xử lý các action còn lại, vì tất cả dùng chung cơ chế task. Bộ đếm không gồm những lần truy vấn trạng thái khi đang chờ, publish MQTT hoặc các vòng poll nền có sẵn. Một lần status khi task đang chờ đọc trạng thái từ PostgreSQL.
 
 Chạy Go benchmark từ thư mục `agent/` trên Linux phù hợp. Bật `VPSHUB_FILE_E2E=1` và `VPSHUB_FILE_BENCHMARK=1` khi chạy `npm test` với PostgreSQL thử ở cổng 55437 và Redis thử ở cổng 56379. Tuỳ chọn `VPSHUB_FILE_LINUX=1` kiểm tra hai binary qua HTTPS. `VPSHUB_FILE_IDLE_SECONDS=15` bật phần lấy mẫu idle cục bộ.
+
+## Idle Phase 3.2
+
+Hai Agent Linux non-root chạy cùng Backend thử qua HTTPS và PostgreSQL tại localhost, cấu hình poll 5 giây dành riêng cho fixture. Mẫu 20 giây bắt đầu sau khi cả hai hoàn tất tác vụ monitoring ban đầu. CPU là thời gian cgroup, RAM là RSS tại cuối mẫu và network là số byte trên interface container.
+
+| Agent | CPU | RSS | Nhận | Gửi | HTTP request |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v0.4.2 | 36,28 ms | 12.076 KiB | 4.386 B | 1.806 B | 4 |
+| v0.5.0 ứng viên | 36,84 ms | 12.352 KiB | 4.912 B | 1.890 B | 3 |
+
+Hai Agent giữ cùng cấu hình poll. Mẫu ngắn có thể lệch một request theo thời điểm bắt đầu đo. Giao diện Explorer chỉ theo dõi task đang chờ. Khi cần chạy lại phần so sánh, bật thêm `VPSHUB_FILE_ADVANCED=1`, đặt `VPSHUB_FILE_IDLE_SECONDS=20`, đặt binary đối chiếu trong `agent/dist/phase31-fs042/` và ứng viên trong `agent/dist/v0.5.0/`.
+
+Một lượt regression riêng dùng Agent v0.5.0 đã ký trên EMQX TLS tự host trong Docker. Trong mẫu idle 12 giây, Agent thực hiện 0 lượt claim, RSS từ 12.392 lên 12.416 KiB và interface nhận 478 B, gửi 282 B. Mẫu này kiểm tra transport trong môi trường cô lập.

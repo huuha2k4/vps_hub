@@ -32,3 +32,19 @@ Dùng cùng `requestId` khi gửi lại cùng một yêu cầu. Mã cũ luôn tr
 | `503` | Redis tạm thời không khả dụng. |
 | `FILE_FORBIDDEN`, `FILE_ALREADY_EXISTS`, `FILE_BINARY`, `FILE_TOO_LARGE`, `FILE_CHANGED` | Kết quả lỗi do Agent, trả trong trạng thái task. |
 | `FILE_WRITE_OUTCOME_UNKNOWN` | Đã cấp lease ghi và không nhận được kết quả. Làm mới thư mục trước khi tạo lại. |
+
+## Thao tác nâng cao với Agent v0.5.0
+
+Backend tiếp tục dùng các endpoint trên. `GET /servers/:id/agent` trả thêm `advancedFileManagerSupported`. `FILE_LIST` từ v0.5.0 cung cấp `actions: { edit, copy, change, destination }` trên entry và thư mục đang mở. Các cờ phản ánh quyền quan sát được tại thời điểm liệt kê. Agent kiểm tra lại quyền, trạng thái filesystem và cây con khi chạy task.
+
+| Action | Input | Result |
+| --- | --- | --- |
+| `FILE_EDIT` | `{ root, path }` | `{ entry, content, revision }` |
+| `FILE_SAVE` | `{ root, path, content, revision }` | `{ revision }` mới |
+| `FILE_RENAME`, `FILE_DUPLICATE` | `{ root, path, destination }`, cùng thư mục cha | `{ count: 1 }` |
+| `FILE_COPY`, `FILE_MOVE` | `{ root, path, destination }`, cùng workspace và mount | `{ count: 1 }` |
+| `FILE_DELETE` | `{ root, paths }`, từ 1 đến 20 đường dẫn | `{ count }` |
+
+`destination` chỉ đến tên đích đầy đủ, tương đối với workspace. Tên đích đã tồn tại trả `FILE_ALREADY_EXISTS`. Lưu cần revision của lần mở gần nhất và nội dung UTF-8 tối đa 64 KiB. Khi nhận `FILE_CHANGED`, giữ nội dung đang chỉnh sửa để đối chiếu với phiên bản hiện tại. Giới hạn JSON gửi task là 512 KiB. Danh sách được sắp theo nhóm thư mục rồi đến tệp, dùng natural sort trong từng nhóm trước khi cắt trang ở Agent.
+
+`FILE_OPERATION_LIMIT` báo vượt ngân sách đệ quy. `FILE_PARTIAL_FAILURE` báo một phần thao tác xóa đã thực hiện. Nếu gặp hai kết quả `FILE_PARTIAL_FAILURE` hoặc `FILE_WRITE_OUTCOME_UNKNOWN`, trước hết làm mới và kiểm tra dữ liệu thực tế.

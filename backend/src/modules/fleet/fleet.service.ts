@@ -13,7 +13,7 @@ import { MqttBroker } from './mqtt-broker';
 import { AgentRelease } from './agent-release';
 import { compareVersions } from '../../common/utils/agent-version';
 import { FileCache } from './file-cache';
-import { checkedFileInput, checkedFileResult, fileAction, fileActions, supportsFiles, type FileRequestDto, type FileResultDto } from './file-contracts';
+import { checkedFileInput, checkedFileResult, fileAction, fileActions, fileActionsFor, supportsFiles, supportsAdvancedFiles, writeFileActions as writeActions, type FileRequestDto, type FileResultDto } from './file-contracts';
 
 type Tx = Prisma.TransactionClient;
 const agentFields = { id: true, server_id: true, version: true, status: true,
@@ -24,7 +24,6 @@ const invalidToken = () => apiError(401, 'INVALID_REGISTRATION_TOKEN', 'Mã đă
 const invalidLease = () => apiError(409, 'INVALID_TASK_LEASE', 'Lượt thực thi đã hết hạn hoặc không hợp lệ.');
 const openTasks = ['PENDING', 'RUNNING'];
 const allActions = [...actions, ...fileActions];
-const writeActions = ['DIRECTORY_CREATE', 'FILE_CREATE'];
 const heartbeatSeconds = 300;
 const queueLifetimeMs = 10 * 60_000;
 const heartbeatFreshMs = 900_000;
@@ -261,7 +260,8 @@ export class FleetService {
     const { token_hash, ...fields } = agent;
     const [connection, release] = await Promise.all([this.detailConnection(server, agent), this.release.metadata()]);
     return { ...fields, ...connection, last_seen_at: connection.lastContactAt, architecture: server.architecture,
-      fileManagerSupported: supportsFiles(agent.version), fileManagerAvailable: Boolean(this.env.redisUrl && this.env.redisToken),
+      fileManagerSupported: supportsFiles(agent.version), advancedFileManagerSupported: supportsAdvancedFiles(agent.version),
+      fileManagerAvailable: Boolean(this.env.redisUrl && this.env.redisToken),
       ...this.release.status(agent.version, release) };
   }
 
@@ -334,14 +334,14 @@ export class FleetService {
     const server = await this.owned(this.db, userId, id);
     const active = await this.db.agents.findFirst({ where: { server_id: id, status: 'ACTIVE', revoked_at: null }, select: agentPresenceFields });
     if (!active || server.status === 'DISABLED') throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
-    if (!supportsFiles(active.version)) throw apiError(409, 'FILE_AGENT_UPGRADE_REQUIRED', 'File Manager yêu cầu Agent 0.4.0 trở lên.');
+    if (!fileActionsFor(active.version).includes(request.action)) throw apiError(409, 'FILE_AGENT_UPGRADE_REQUIRED', 'Phiên bản Agent hiện tại chưa hỗ trợ thao tác tệp này.');
     if ((await this.detailConnection(server, active)).connectionStatus === 'OFFLINE') throw apiError(409, 'AGENT_OFFLINE', 'Agent đang ngoại tuyến.');
 
     const { task, created } = await this.db.$transaction(async tx => {
       const locked = await this.lock(tx, id, userId);
       const agent = await tx.agents.findFirst({ where: { id: active.id, server_id: id, status: 'ACTIVE', revoked_at: null }, select: { id: true, version: true } });
       if (!agent || locked.status === 'DISABLED') throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
-      if (!supportsFiles(agent.version)) throw apiError(409, 'FILE_AGENT_UPGRADE_REQUIRED', 'File Manager yêu cầu Agent 0.4.0 trở lên.');
+      if (!fileActionsFor(agent.version).includes(request.action)) throw apiError(409, 'FILE_AGENT_UPGRADE_REQUIRED', 'Phiên bản Agent hiện tại chưa hỗ trợ thao tác tệp này.');
       const idempotency_key = `file:${request.requestId}`;
       const existing = await tx.agent_tasks.findUnique({ where: { server_id_idempotency_key: { server_id: id, idempotency_key } } });
       if (existing) {
@@ -604,7 +604,7 @@ export class FleetService {
         select: { id: true } });
       if (running) return { task: null, pollIntervalSeconds: 5, busy: true };
       const next = await tx.agent_tasks.findFirst({ where: {
-        ...scope, action: { in: supportsFiles(version ?? agent.version) ? allActions : [...actions] },
+        ...scope, action: { in: [...actions, ...fileActionsFor(version ?? agent.version)] },
         OR: [{ status: 'PENDING' }, { status: 'RUNNING', lease_expires_at: { lte: now } }],
       }, orderBy: [{ priority: 'desc' }, { created_at: 'asc' }, { id: 'asc' }] });
       if (!next) return { task: null, pollIntervalSeconds: agent.poll_interval, busy: false };

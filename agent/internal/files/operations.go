@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,17 +20,25 @@ import (
 const confined = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV
 
 type Entry struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	Type       string `json:"type"`
-	Size       int64  `json:"size"`
-	ModifiedAt string `json:"modifiedAt"`
-	Mode       string `json:"mode"`
-	Owner      string `json:"owner"`
-	Group      string `json:"group"`
-	Hidden     bool   `json:"hidden"`
-	Readable   bool   `json:"readable"`
-	Writable   bool   `json:"writable"`
+	Name       string  `json:"name"`
+	Path       string  `json:"path"`
+	Type       string  `json:"type"`
+	Size       int64   `json:"size"`
+	ModifiedAt string  `json:"modifiedAt"`
+	Mode       string  `json:"mode"`
+	Owner      string  `json:"owner"`
+	Group      string  `json:"group"`
+	Hidden     bool    `json:"hidden"`
+	Readable   bool    `json:"readable"`
+	Writable   bool    `json:"writable"`
+	Actions    *Access `json:"actions,omitempty"`
+}
+
+type Access struct {
+	Edit        bool `json:"edit"`
+	Copy        bool `json:"copy"`
+	Change      bool `json:"change"`
+	Destination bool `json:"destination"`
 }
 
 func errorCode(err error) string {
@@ -81,6 +89,10 @@ func metadata(fd int, value string, mode string, stat *unix.Stat_t) Entry {
 }
 
 func (scope *fileScope) statEntry(parent int, base, filename, relative, mode string) (Entry, error) {
+	return scope.statEntryWithAccess(parent, base, filename, relative, mode, nil)
+}
+
+func (scope *fileScope) statEntryWithAccess(parent int, base, filename, relative, mode string, parentWrite *bool) (Entry, error) {
 	fd, err := scope.open(parent, base, filename, unix.O_PATH|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return Entry{}, err
@@ -90,7 +102,19 @@ func (scope *fileScope) statEntry(parent int, base, filename, relative, mode str
 	if err := unix.Fstat(fd, &stat); err != nil {
 		return Entry{}, syscallStage{"entry_stat", err}
 	}
-	return metadata(fd, relative, mode, &stat), nil
+	entry := metadata(fd, relative, mode, &stat)
+	if parentWrite != nil {
+		entry.Actions = &Access{}
+		if scope.mutationPath(relative) == "" && scope.protected != nil {
+			entry.Actions.Copy = entry.Readable && mode == "READ_WRITE"
+			entry.Actions.Change = *parentWrite && (entry.Type == "directory" || entry.Type == "file" && stat.Nlink == 1)
+			if entry.Actions.Change && entry.Readable && entry.Writable && editable(&stat) && stat.Size <= maxEditBytes {
+				size, err := unix.Listxattr(procFD(fd), nil)
+				entry.Actions.Edit = err == nil && size == 0
+			}
+		}
+	}
+	return entry, nil
 }
 
 func (scope *fileScope) syscallFailure(stage string, err error) string {
@@ -115,7 +139,7 @@ func (scope *fileScope) list(ctx context.Context, input request, mode string) (a
 	}
 	file := os.NewFile(uintptr(fd), "directory")
 	defer file.Close()
-	var names []string
+	var items []listItem
 	seen := 0
 	search := strings.ToLower(input.Search)
 	for {
@@ -129,8 +153,15 @@ func (scope *fileScope) list(ctx context.Context, input request, mode string) (a
 			return nil, "FILE_DIRECTORY_TOO_LARGE"
 		}
 		for _, name := range batch {
-			if safeName(name) && scope.check(path.Join(input.Path, name)) == "" && (input.Hidden || !strings.HasPrefix(name, ".")) && strings.Contains(strings.ToLower(name), search) {
-				names = append(names, name)
+			folded := strings.ToLower(name)
+			if !safeName(name) || scope.check(path.Join(input.Path, name)) != "" ||
+				(!input.Hidden && strings.HasPrefix(name, ".")) || !strings.Contains(folded, search) {
+				continue
+			}
+			// Get only the type before sorting. Resolve access and full metadata for the selected page.
+			var stat unix.Stat_t
+			if unix.Fstatat(fd, name, &stat, unix.AT_SYMLINK_NOFOLLOW) == nil {
+				items = append(items, listItem{name: name, folded: folded, directory: stat.Mode&unix.S_IFMT == unix.S_IFDIR})
 			}
 		}
 		if errors.Is(err, io.EOF) {
@@ -140,14 +171,15 @@ func (scope *fileScope) list(ctx context.Context, input request, mode string) (a
 			return nil, scope.syscallFailure("directory_scan", err)
 		}
 	}
-	sort.Strings(names)
-	if input.Sort == "desc" {
-		sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	}
-	start := min((input.Page-1)*input.Limit, len(names))
+	slices.SortFunc(items, func(left, right listItem) int { return compareListItems(left, right, input.Sort == "desc") })
+	parentWrite := mode == "READ_WRITE" && scope.protected != nil &&
+		scope.mutationPath(path.Join(input.Path, "vpshub-destination")) == "" &&
+		unix.Faccessat(fd, "", unix.W_OK|unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS) == nil &&
+		scope.verifyMutationDir(fd, input.Path) == nil
+	start := min((input.Page-1)*input.Limit, len(items))
 	entries := make([]Entry, 0, input.Limit)
-	for _, name := range names[start:min(start+input.Limit, len(names))] {
-		if entry, err := scope.statEntry(fd, input.Path, name, path.Join(input.Path, name), mode); err == nil {
+	for _, item := range items[start:min(start+input.Limit, len(items))] {
+		if entry, err := scope.statEntryWithAccess(fd, input.Path, item.name, path.Join(input.Path, item.name), mode, &parentWrite); err == nil {
 			entries = append(entries, entry)
 		}
 	}
@@ -155,10 +187,12 @@ func (scope *fileScope) list(ctx context.Context, input request, mode string) (a
 	if err := unix.Fstat(fd, &stat); err != nil {
 		return nil, scope.syscallFailure("directory_stat", err)
 	}
-	return map[string]any{"entries": entries, "total": len(names), "directory": metadata(fd, input.Path, mode, &stat)}, ""
+	directory := metadata(fd, input.Path, mode, &stat)
+	directory.Actions = &Access{Destination: parentWrite}
+	return map[string]any{"entries": entries, "total": len(items), "directory": directory}, ""
 }
 
-func (scope *fileScope) read(relative, mode string, limit int) (any, string) {
+func (scope *fileScope) read(relative, mode string, limit int, edit bool) (any, string) {
 	if relative == "" {
 		return nil, invalid
 	}
@@ -196,13 +230,31 @@ func (scope *fileScope) read(relative, mode string, limit int) (any, string) {
 	if unix.Fstat(fd, &after) != nil || after.Size != before.Size || after.Mtim != before.Mtim || after.Ctim != before.Ctim {
 		return nil, "FILE_CHANGED"
 	}
-	if !utf8.Valid(data) || bytes.IndexFunc(data, func(r rune) bool { return (r < 32 && r != '\t' && r != '\n' && r != '\r') || r == 127 }) >= 0 {
+	if !textFile(data) {
 		return nil, "FILE_BINARY"
 	}
-	if scope.full && privateKeyContent(data) {
+	if (scope.full || edit) && privateKeyContent(data) {
 		return nil, forbidden
 	}
-	return map[string]any{"entry": metadata(fd, relative, mode, &after), "content": string(data)}, ""
+	entry := metadata(fd, relative, mode, &after)
+	if edit {
+		parent, _, _, err := scope.mutationParent(relative)
+		entry.Writable = entry.Writable && editable(&after) && err == nil
+		if err == nil {
+			entry.Writable = entry.Writable && unix.Faccessat(parent, "", unix.W_OK|unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS) == nil
+			unix.Close(parent)
+		}
+		size, err := unix.Listxattr(procFD(fd), nil)
+		entry.Writable = entry.Writable && err == nil && size == 0
+		return map[string]any{"entry": entry, "content": string(data), "revision": fileRevision(&after)}, ""
+	}
+	return map[string]any{"entry": entry, "content": string(data)}, ""
+}
+
+func textFile(data []byte) bool {
+	return utf8.Valid(data) && bytes.IndexFunc(data, func(r rune) bool {
+		return (r < 32 && r != '\t' && r != '\n' && r != '\r') || r == 127
+	}) < 0
 }
 
 func (scope *fileScope) create(ctx context.Context, action string, input request, mode string) (any, string) {
@@ -286,7 +338,11 @@ func ExecuteDiagnosed(ctx context.Context, action string, data []byte, statePath
 func execute(ctx context.Context, action string, data []byte, statePath string, diagnostic *Diagnostic) (any, string) {
 	var input request
 	data = bytes.TrimSpace(data)
-	if len(data) > 16*1024 || len(data) == 0 || data[0] != '{' || !decode(data, &input) {
+	limit := 16 * 1024
+	if action == "FILE_SAVE" || action == "FILE_DELETE" {
+		limit = 512 * 1024
+	}
+	if len(data) > limit || len(data) == 0 || data[0] != '{' || !decode(data, &input) {
 		return nil, "INVALID_PAYLOAD"
 	}
 	if code := safePath(input.Path); code != "" {
@@ -308,7 +364,7 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 			continue
 		}
 		scope := fileScope{full: policy.FullFilesystem, diag: diagnostic}
-		if scope.full {
+		if scope.full || advancedAction(action) {
 			var err error
 			scope.protected, err = protectedPaths(statePath)
 			if err != nil {
@@ -318,6 +374,9 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 			if code := scope.check(input.Path); code != "" {
 				return nil, code
 			}
+		}
+		if action == "FILE_LIST" && !scope.full {
+			scope.protected, _ = protectedPaths(statePath)
 		}
 		fd, err := scope.openRoot(root.Path)
 		if err != nil {
@@ -335,9 +394,19 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 			}
 			return map[string]any{"entry": entry}, ""
 		case "FILE_READ":
-			return scope.read(input.Path, root.Mode, policy.PreviewBytes)
+			return scope.read(input.Path, root.Mode, policy.PreviewBytes, false)
+		case "FILE_EDIT":
+			if code := scope.mutationPath(input.Path); code != "" {
+				return nil, code
+			}
+			return scope.read(input.Path, root.Mode, min(policy.PreviewBytes, maxEditBytes), true)
 		case "DIRECTORY_CREATE", "FILE_CREATE":
 			return scope.create(ctx, action, input, root.Mode)
+		case "FILE_SAVE", "FILE_RENAME", "FILE_COPY", "FILE_MOVE", "FILE_DUPLICATE", "FILE_DELETE":
+			if root.Mode != "READ_WRITE" {
+				return nil, forbidden
+			}
+			return scope.mutate(ctx, action, input)
 		}
 	}
 	return nil, forbidden

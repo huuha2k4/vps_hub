@@ -208,8 +208,12 @@ func (c *Client) post(ctx context.Context, path, credential string, payload any,
 	if !strings.HasPrefix(reply.Header.Get("Content-Type"), "application/json") {
 		return ErrRejected
 	}
-	data, err := io.ReadAll(io.LimitReader(reply.Body, 24*1024+1))
-	if err != nil || len(data) > 24*1024 {
+	limit := 24 * 1024
+	if path == "/tasks/poll" {
+		limit = 512 * 1024
+	}
+	data, err := io.ReadAll(io.LimitReader(reply.Body, int64(limit)+1))
+	if err != nil || len(data) > limit {
 		return ErrUnavailable
 	}
 	var envelope struct {

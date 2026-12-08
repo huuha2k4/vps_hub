@@ -46,10 +46,12 @@ export async function createApplication(runtime: 'standalone' | 'vercel') {
     next();
   });
   const normalJson = express.json({ limit: '16kb' });
+  const fileRequestJson = express.json({ limit: '512kb', inflate: false });
   const fileJson = express.json({ limit: '2mb', inflate: false });
   server.use((request, response, next) => {
     const parser = request.method === 'POST' && /^\/api\/agent\/file-tasks\/[a-f0-9-]{36}\/result\/?$/i.test(request.path)
-      ? fileJson : normalJson;
+      ? fileJson : request.method === 'POST' && /^\/api\/servers\/[a-f0-9-]{36}\/files\/tasks\/?$/i.test(request.path)
+        ? fileRequestJson : normalJson;
     return parser(request, response, next);
   });
   app.use(cookieParser());

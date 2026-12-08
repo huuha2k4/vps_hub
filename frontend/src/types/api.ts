@@ -110,6 +110,7 @@ export type AgentInfo = Connection & AgentVersionStatus & {
   revoked_at: string | null;
   architecture: string | null;
   fileManagerSupported?: boolean;
+  advancedFileManagerSupported?: boolean;
   fileManagerAvailable?: boolean;
 };
 

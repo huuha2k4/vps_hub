@@ -55,7 +55,13 @@ func (e Executor) Execute(parent context.Context, task client.Task) client.Resul
 			result.ErrorCode = code
 			result.FileStage, result.FileCause = diagnostic.Stage, diagnostic.Cause
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				result.Status, result.ErrorCode = "TIMEOUT", "TASK_TIMEOUT"
+				if files.IsWrite(task.Action) {
+					if code != "FILE_PARTIAL_FAILURE" {
+						result.ErrorCode = "FILE_WRITE_OUTCOME_UNKNOWN"
+					}
+				} else {
+					result.Status, result.ErrorCode = "TIMEOUT", "TASK_TIMEOUT"
+				}
 			}
 			return result
 		}

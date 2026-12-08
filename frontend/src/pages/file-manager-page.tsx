@@ -138,6 +138,7 @@ function supportLabel(agent: AgentInfo | null | undefined) {
 export default function FileManagerPage() {
   const { serverId } = useParams<{ serverId: string }>();
   const navigate = useNavigate();
+  const [dirtyFiles, setDirtyFiles] = useState(false);
   const valid = serverId && isFileServerId(serverId);
   const serverQuery = useQuery(serverDetailsQuery(valid ? serverId : ''));
   const server = serverQuery.isSuccess ? serverQuery.data : undefined;
@@ -147,7 +148,10 @@ export default function FileManagerPage() {
   return <div className="min-w-0 space-y-3">
     <section aria-label="Thông tin VPS" className={`flex flex-wrap items-center gap-x-5 gap-y-3 p-3 ${card}`}>
       <div className="w-full min-w-0 sm:w-auto">
-        <ServerPicker serverId={serverId} server={server} onSelect={id => { if (id !== serverId) navigate(fileManagerPath(id)); }} />
+        <ServerPicker serverId={serverId} server={server} onSelect={id => {
+          if (id === serverId || dirtyFiles && !window.confirm('Đổi VPS sẽ đóng các tệp chưa lưu. Bạn có muốn tiếp tục?')) return;
+          navigate(fileManagerPath(id));
+        }} />
       </div>
       {server && <>
         <ServerStatusBadge status={server.connectionStatus} />
@@ -164,6 +168,6 @@ export default function FileManagerPage() {
       : serverQuery.isError ? <p role="alert" className="text-sm">
         {getApiErrorMessage(serverQuery.error, 'Không thể tải thông tin VPS.')} <button type="button" className={retryStyle} onClick={() => void serverQuery.refetch()}>Thử lại</button>
       </p>
-      : server && <FileManagerPanel key={server.id} server={server} agentQuery={agentQuery} />}
+      : server && <FileManagerPanel key={server.id} server={server} agentQuery={agentQuery} onDirtyChange={setDirtyFiles} />}
   </div>;
 }

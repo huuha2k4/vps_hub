@@ -10,6 +10,8 @@ Full Filesystem Access yêu cầu v0.4.1 và chỉ có hiệu lực khi quản t
 
 ## Phát hành có chữ ký
 
+Phase 3.2 dùng Agent v0.5.0. Build bằng `VERSION=0.5.0 sh scripts/build.sh` và ký bằng khóa Ed25519 của dự án. Đưa bản Backend hiểu kết quả v0.5.0 lên trước khi nâng Agent. Khi release đã được phê duyệt và phát hành, dùng tùy chọn `--update --version 0.5.0` của installer hiện có để giữ Agent ID, danh tính và credential MQTT. Agent v0.4.x tiếp tục dùng File Manager cơ bản trên Backend mới. Phase 3.2 dùng schema PostgreSQL hiện tại.
+
 Build ứng viên Phase 3.1 từ `agent/` bằng `VERSION=0.4.0 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte. Chuẩn bị release ở trạng thái Draft sau khi kiểm thử đạt và giữ cơ chế phát hiện bản phát hành GitHub hiện hành.
 
 Trên máy Windows giữ khóa VPSHub, chạy từ thư mục gốc repository:
