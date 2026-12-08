@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "VPSHub",
+  "short_name": "VPSHub",
+  "lang": "vi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#080c1a",
+  "theme_color": "#080d1a",
+  "icons": [
+    {
+      "src": "/favicon.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, ChevronDown, FolderTree, Search, Server, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, FolderTree, Search, Server, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { EmptyState } from '../components/empty-state';
@@ -62,7 +62,7 @@ function ServerPicker({ serverId, server, onSelect }: {
   }
 
   return <div className="flex min-w-0 items-end gap-2">
-    <div ref={wrapper} className="relative w-full min-w-0 sm:max-w-md"
+    <div ref={wrapper} className="relative w-full min-w-0 sm:w-64"
       onKeyDown={event => {
         if (event.key === 'Escape' && open) {
           event.stopPropagation();
@@ -70,18 +70,20 @@ function ServerPicker({ serverId, server, onSelect }: {
           trigger.current?.focus();
         }
       }}>
-      <span id={`${dropdownId}-label`} className={`mb-1.5 block text-xs font-medium ${muted}`}>Máy chủ VPS</span>
       <button ref={trigger} type="button" aria-labelledby={`${dropdownId}-label ${dropdownId}-selected`} aria-expanded={open} aria-controls={open ? dropdownId : undefined}
         onClick={() => { if (!open) setSearch(''); setOpen(!open); }}
-        className="flex min-h-10 w-full min-w-0 items-center gap-2.5 rounded-lg border border-slate-200 px-3 text-left text-sm hover:bg-slate-50 focus-visible:outline-blue-500 dark:border-slate-700 dark:hover:bg-slate-800">
-        <Server className={`size-4 shrink-0 ${muted}`} aria-hidden />
-        <span id={`${dropdownId}-selected`} className="min-w-0 flex-1 truncate">{server?.name ?? 'Chọn VPS'}</span>
-        <ChevronDown className={`size-4 shrink-0 ${muted} ${open ? 'rotate-180' : ''}`} aria-hidden />
+        className={`flex min-h-10 w-full min-w-0 items-center gap-3 rounded-lg border text-left text-sm hover:bg-slate-50 focus-visible:outline-blue-500 dark:bg-[#0c1425] dark:hover:bg-slate-800 ${open ? 'border-blue-500 ring-1 ring-blue-500' : 'border-slate-200 dark:border-slate-700'}`}>
+        <span id={`${dropdownId}-label`} className={`flex min-h-10 shrink-0 items-center gap-2 rounded-l-lg border-r border-slate-200 bg-slate-50 px-3 text-xs dark:border-slate-800 dark:bg-[#111c32] ${muted}`}>
+          <Server className="size-5 text-blue-600 dark:text-sky-400" aria-hidden />
+          <span className="sr-only">Máy chủ </span>VPS
+        </span>
+        <span id={`${dropdownId}-selected`} className="min-w-0 flex-1 truncate font-semibold">{server?.name ?? 'Chọn VPS'}</span>
+        <ChevronDown className={`mr-3 size-4 shrink-0 ${muted} ${open ? 'rotate-180' : ''}`} aria-hidden />
       </button>
-      {open && <div id={dropdownId} className={`absolute inset-x-0 top-full z-20 mt-2 overflow-hidden shadow-xl ${card}`}>
+      {open && <div id={dropdownId} className={`absolute inset-x-0 top-full z-20 mt-1.5 overflow-hidden shadow-xl sm:right-auto sm:w-72 ${card}`}>
         <label className="m-2 flex items-center gap-2 rounded-md border border-slate-200 px-2.5 focus-within:border-blue-500 dark:border-slate-700">
           <Search className={`size-4 shrink-0 ${muted}`} aria-hidden />
-          <input ref={field} type="search" aria-label="Tìm VPS" placeholder="Tìm theo tên, IP hoặc hostname"
+          <input ref={field} type="search" aria-label="Tìm VPS" placeholder="Tìm VPS…"
             value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => {
               if (event.key === 'Enter' && !event.nativeEvent.isComposing && filtered.length === 1) {
                 event.preventDefault();
@@ -99,11 +101,10 @@ function ServerPicker({ serverId, server, onSelect }: {
               {filtered.map(item => <li key={item.id}>
                 <button type="button" onClick={() => choose(item.id)} aria-current={serverId === item.id ? 'true' : undefined}
                   className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800 ${serverId === item.id ? 'bg-blue-50 dark:bg-blue-500/10' : ''}`}>
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-medium">{item.name}</span>
-                    {(item.public_ip || item.hostname) && <span className={`block truncate text-xs ${muted}`}>{item.public_ip || item.hostname}</span>}
-                  </span>
+                  <Server className="size-4 shrink-0 text-blue-600 dark:text-sky-400" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium" title={item.name}>{item.name}</span>
                   <span className="shrink-0"><ServerStatusBadge status={item.connectionStatus} /></span>
+                  {serverId === item.id && <Check className="size-4 shrink-0 text-blue-600 dark:text-sky-400" aria-hidden />}
                 </button>
               </li>)}
               {!filtered.length && <li className={`px-2 py-3 text-sm ${muted}`}>
@@ -119,6 +120,7 @@ function ServerPicker({ serverId, server, onSelect }: {
             {inventory.isFetchingNextPage ? 'Đang tải…' : inventory.isFetchNextPageError ? 'Thử tải lại' : 'Tải thêm VPS'}
           </button>
         </div>}
+        <Link to="/servers" className={`block border-t border-slate-200 px-3 py-2.5 text-sm dark:border-slate-800 ${retryStyle}`}>Danh sách máy chủ <ArrowUpRight className="inline size-3.5" aria-hidden /></Link>
       </div>}
     </div>
     {serverId && <button type="button" aria-label="Bỏ chọn VPS" title="Bỏ chọn VPS" onClick={() => choose()}
@@ -133,39 +135,28 @@ function supportLabel(agent: AgentInfo | null | undefined) {
   return 'Chưa xác định';
 }
 
-function SelectedServer({ server }: { server: ServerItem }) {
-  const agentQuery = useQuery(serverAgentQuery(server.id));
-  const agent = agentQuery.isSuccess ? agentQuery.data : undefined;
-
-  return <div className="min-w-0 space-y-4">
-    <section aria-label="Thông tin VPS đã chọn" className={`flex flex-wrap items-start justify-between gap-x-6 gap-y-4 p-4 ${card}`}>
-      <div className="flex min-w-0 items-start gap-3">
-        <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-400"><Server className="size-5" aria-hidden /></span>
-        <div className="min-w-0">
-          <h2 className="mb-1 break-words text-base font-semibold">{server.name}</h2>
-          <ServerStatusBadge status={server.connectionStatus} />
-        </div>
-      </div>
-      <dl className="flex flex-wrap gap-x-6 gap-y-3 text-sm">
-        <div><dt className={`text-xs ${muted}`}>Phiên bản Agent</dt><dd className="mt-1 font-medium">{agent ? `v${agent.version.replace(/^v/i, '')}` : '—'}</dd></div>
-        <div><dt className={`text-xs ${muted}`}>File Manager</dt><dd className="mt-1 font-medium">{agentQuery.isPending ? 'Đang kiểm tra…' : supportLabel(agent)}</dd></div>
-      </dl>
-      <Link to={`/servers/${server.id}`} className={`inline-flex items-center gap-1 text-sm ${retryStyle}`}>Chi tiết VPS <ArrowUpRight className="size-3.5" aria-hidden /></Link>
-    </section>
-    <FileManagerPanel server={server} agentQuery={agentQuery} />
-  </div>;
-}
-
 export default function FileManagerPage() {
   const { serverId } = useParams<{ serverId: string }>();
   const navigate = useNavigate();
   const valid = serverId && isFileServerId(serverId);
   const serverQuery = useQuery(serverDetailsQuery(valid ? serverId : ''));
   const server = serverQuery.isSuccess ? serverQuery.data : undefined;
+  const agentQuery = useQuery(serverAgentQuery(server?.id ?? ''));
+  const agent = agentQuery.isSuccess ? agentQuery.data : undefined;
 
-  return <div className="min-w-0 space-y-4">
-    <section className={`p-4 ${card}`}>
-      <ServerPicker serverId={serverId} server={server} onSelect={id => navigate(fileManagerPath(id))} />
+  return <div className="min-w-0 space-y-3">
+    <section aria-label="Thông tin VPS" className={`flex flex-wrap items-center gap-x-5 gap-y-3 p-3 ${card}`}>
+      <div className="w-full min-w-0 sm:w-auto">
+        <ServerPicker serverId={serverId} server={server} onSelect={id => { if (id !== serverId) navigate(fileManagerPath(id)); }} />
+      </div>
+      {server && <>
+        <ServerStatusBadge status={server.connectionStatus} />
+        <dl className="flex flex-wrap gap-3 text-sm sm:gap-0">
+          <div className="border-slate-200 px-3 sm:border-l dark:border-slate-800"><dt className={`text-xs ${muted}`}>Agent</dt><dd className="mt-0.5 font-semibold">{agent ? `v${agent.version.replace(/^v/i, '')}` : '—'}</dd></div>
+          <div className="border-l border-slate-200 px-3 dark:border-slate-800"><dt className={`text-xs ${muted}`}>File Manager</dt><dd className="mt-0.5 font-semibold">{agentQuery.isPending ? 'Đang kiểm tra…' : supportLabel(agent)}</dd></div>
+        </dl>
+        <Link to={`/servers/${server.id}`} className={`ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-sm dark:border-slate-700 dark:bg-[#121e33] ${retryStyle}`}>Chi tiết VPS <ArrowUpRight className="size-3.5" aria-hidden /></Link>
+      </>}
     </section>
     {!serverId ? <EmptyState icon={FolderTree} title="Chưa chọn VPS" description="Chọn máy chủ để duyệt tệp và thư mục mà Agent được phép truy cập." />
       : !valid ? <p role="alert" className="text-sm">Mã VPS trong liên kết không hợp lệ. Hãy chọn VPS từ danh sách.</p>
@@ -173,6 +164,6 @@ export default function FileManagerPage() {
       : serverQuery.isError ? <p role="alert" className="text-sm">
         {getApiErrorMessage(serverQuery.error, 'Không thể tải thông tin VPS.')} <button type="button" className={retryStyle} onClick={() => void serverQuery.refetch()}>Thử lại</button>
       </p>
-      : server && <SelectedServer key={server.id} server={server} />}
+      : server && <FileManagerPanel key={server.id} server={server} agentQuery={agentQuery} />}
   </div>;
 }

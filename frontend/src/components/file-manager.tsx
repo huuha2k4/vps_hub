@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, CheckCircle2, ChevronRight, CodeXml, Eye, File, FileCog, FilePlus, FileText, Folder, FolderPlus, HardDrive, Info, RefreshCw, Search, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronRight, CodeXml, Ellipsis, Eye, EyeOff, File, FileCog, FileText, Folder, FolderOpen, HardDrive, Info, LayoutGrid, List, LockKeyhole, Pencil, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { formatBytes, formatDateTime } from '../lib/format';
@@ -7,14 +7,19 @@ import type { TaskStatus } from '../types/api';
 
 const FilePreview = lazy(() => import('./file-preview'));
 const pageSize = 30;
-const treePageSize = 50;
-const button = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800';
+const treePageSize = pageSize;
+const button = 'inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-[#10192b] dark:hover:bg-slate-800';
 const input = 'min-h-9 w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 text-sm dark:border-slate-700 dark:bg-slate-950';
+const card = 'min-w-0 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0d1424]';
+const iconButton = 'grid size-8 shrink-0 place-items-center rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700';
+const selection = 'accent-blue-600 focus-visible:outline-blue-500 dark:accent-blue-500';
 const titleType = { directory: 'Thư mục', file: 'Tệp', symlink: 'Liên kết', special: 'Tệp đặc biệt' };
 type Location = { root: string; path: string };
 type TreeState = { children: FileEntry[]; page: number; total: number; busy?: boolean; error?: string };
 type Modal = { kind: 'newFile' | 'newDirectory' } | { kind: 'preview' | 'stat'; entry: FileEntry };
+type EntryMenu = { entry: FileEntry; x: number; y: number; trigger?: HTMLButtonElement };
 const virtualPath = ({ root, path }: Location) => `/${root}${path ? `/${path}` : ''}`;
+const displayPath = (location: Location, fullFilesystem: boolean) => fullFilesystem && location.root === 'filesystem' ? `/${location.path}` : virtualPath(location);
 const parentPath = (value: string) => value.split('/').slice(0, -1).join('/');
 const message = (error: unknown) => error instanceof Error ? error.message : 'Không thể hoàn tất thao tác tệp.';
 
@@ -49,7 +54,9 @@ export default function FileManager({ serverId }: { serverId: string }) {
   const [rootsReload, reloadRoots] = useState(0);
   const [location, setLocation] = useState<Location | null>(null);
   const [history, setHistory] = useState<Location[]>([]);
+  const [ahead, setAhead] = useState<Location[]>([]);
   const [pathInput, setPathInput] = useState('');
+  const [editingPath, setEditingPath] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [hidden, setHidden] = useState(false);
@@ -71,8 +78,13 @@ export default function FileManager({ serverId }: { serverId: string }) {
   const [stat, setStat] = useState<FileEntry | null>(null);
   const [newName, setNewName] = useState('');
   const [content, setContent] = useState('');
+  const [view, setView] = useState<'list' | 'grid'>('list');
+  const [selected, setSelected] = useState<string[]>([]);
+  const [menu, setMenu] = useState<EntryMenu | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const modalRequest = useRef<AbortController | null>(null);
   const treeRequests = useRef(new Map<string, AbortController>());
+  const fullFilesystem = roots?.length === 1 && roots[0].id === 'filesystem' && roots[0].mode === 'READ_WRITE';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -85,7 +97,7 @@ export default function FileManager({ serverId }: { serverId: string }) {
         const first = data.roots[0];
         if (first) {
           setLocation({ root: first.id, path: '' });
-          setPathInput(`/${first.id}`);
+          setExpanded({ [virtualPath({ root: first.id, path: '' })]: true });
         }
       }).catch(error => { if (!controller.signal.aborted) setRootsError(message(error)); });
     }, 0);
@@ -98,9 +110,20 @@ export default function FileManager({ serverId }: { serverId: string }) {
     const start = window.setTimeout(() => {
       setListing(null);
       setListError('');
+      setSelected([]);
+      setMenu(null);
       setListStatus('PENDING');
       void runFileTask(serverId, 'FILE_LIST', { ...location, page, limit: pageSize, search, hidden, sort }, controller.signal, setListStatus)
-        .then(data => { if (!controller.signal.aborted) setListing(data); })
+        .then(data => {
+          if (controller.signal.aborted) return;
+          setListing(data);
+          if (page === 1 && !search && sort === 'asc') {
+            const key = virtualPath(location);
+            setTree(previous => previous[key] ? previous : {
+              ...previous, [key]: { page: 1, total: data.total, children: data.entries.filter(entry => entry.type === 'directory') },
+            });
+          }
+        })
         .catch(error => { if (!controller.signal.aborted) setListError(message(error)); });
     }, 0);
     return () => { window.clearTimeout(start); controller.abort(); };
@@ -118,12 +141,40 @@ export default function FileManager({ serverId }: { serverId: string }) {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  useEffect(() => {
+    if (!menu) return;
+    const dismiss = () => setMenu(null);
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target) && !menu.trigger?.contains(event.target)) dismiss();
+    };
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        dismiss();
+        menu.trigger?.focus();
+      }
+    };
+    menuRef.current?.querySelector('button')?.focus();
+    document.addEventListener('pointerdown', outside);
+    window.addEventListener('resize', dismiss);
+    document.addEventListener('keydown', keyboard);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      window.removeEventListener('resize', dismiss);
+      document.removeEventListener('keydown', keyboard);
+    };
+  }, [menu]);
+
   function go(next: Location, remember = true) {
     if (modalBusy || (location && virtualPath(next) === virtualPath(location))) return;
-    if (location && remember) setHistory(items => [...items.slice(-39), location]);
+    if (location && remember) {
+      setHistory(items => [...items.slice(-39), location]);
+      setAhead([]);
+    }
     setListing(null);
     setLocation(next);
-    setPathInput(virtualPath(next));
+    setEditingPath(false);
+    setMenu(null);
+    setSelected([]);
     setPathError('');
     setSearchInput('');
     setSearch('');
@@ -133,13 +184,17 @@ export default function FileManager({ serverId }: { serverId: string }) {
 
   function changePath(event: FormEvent) {
     event.preventDefault();
-    const [root, ...parts] = pathInput.startsWith('/') ? pathInput.slice(1).split('/') : [location?.root ?? '', ...pathInput.split('/')];
+    const raw = pathInput.trim();
+    const fragments = raw.startsWith('/') ? raw.slice(1).split('/') : raw.split('/');
+    const explicitRoot = raw.startsWith('/') && roots?.some(item => item.id === fragments[0]);
+    const [root, ...parts] = explicitRoot ? fragments : [location?.root ?? '', ...fragments];
     if (parts.at(-1) === '') parts.pop();
-    if (!roots?.some(item => item.id === root) || parts.some(part => !part || part === '.' || part === '..' || /[\\\u0000-\u001f]/.test(part))) {
+    if ((!fullFilesystem && raw.startsWith('/') && !explicitRoot) || !roots?.some(item => item.id === root) || parts.some(part => !part || part === '.' || part === '..' || /[\\\u0000-\u001f]/.test(part))) {
       setPathError('Dùng đường dẫn tương đối hoặc /tên-workspace/thư-mục.');
       return;
     }
     setPathError('');
+    setEditingPath(false);
     go({ root, path: parts.join('/') });
   }
 
@@ -159,20 +214,23 @@ export default function FileManager({ serverId }: { serverId: string }) {
     }).finally(() => { if (treeRequests.current.get(key) === controller) treeRequests.current.delete(key); });
   }
 
-  function treeNode(node: Location, name: string): ReactNode {
+  function treeNode(node: Location, name: string, readable = true): ReactNode {
     const key = virtualPath(node);
     const state = tree[key];
     return <li key={key}>
-      <div className="flex min-w-0 items-center gap-1">
-        <button type="button" aria-expanded={Boolean(expanded[key])} aria-label={`${expanded[key] ? 'Thu gọn' : 'Mở'} ${key}`} disabled={modalBusy}
+      <div className={`flex min-w-0 items-center rounded-md ${location && key === virtualPath(location) ? 'bg-blue-100 font-semibold text-blue-700 dark:bg-blue-700/55 dark:text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+        <button type="button" aria-expanded={Boolean(expanded[key])} aria-label={`${expanded[key] ? 'Thu gọn' : 'Mở'} ${displayPath(node, fullFilesystem)}`} disabled={modalBusy || !readable}
           onClick={() => {
             setExpanded(previous => ({ ...previous, [key]: !previous[key] }));
             if (!expanded[key] && !state) loadTree(node, 1);
-          }} className="rounded p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800"><ChevronRight className={`size-3.5 ${expanded[key] ? 'rotate-90' : ''}`} /></button>
-        <button type="button" onClick={() => go(node)} disabled={modalBusy} title={key} className={`min-w-0 truncate rounded px-1.5 py-1 text-left text-xs hover:bg-slate-100 dark:hover:bg-slate-800 ${location && key === virtualPath(location) ? 'font-semibold text-blue-700 dark:text-blue-300' : ''}`}>{name}</button>
+          }} className="rounded px-1 py-1.5 disabled:opacity-40"><ChevronRight className={`size-3.5 ${expanded[key] ? 'rotate-90' : ''}`} /></button>
+        <button type="button" onClick={() => go(node)} disabled={modalBusy || !readable} title={displayPath(node, fullFilesystem)} className="flex min-w-0 flex-1 items-center gap-2 py-1 pr-2 text-left text-sm disabled:opacity-60">
+          {node.path ? <Folder className="size-4 shrink-0 fill-amber-300 text-amber-600 dark:text-amber-300" aria-hidden /> : <FolderOpen className="size-4 shrink-0 text-blue-500" aria-hidden />}
+          <span className="truncate">{name}</span>{!readable && <LockKeyhole className="size-3 shrink-0" aria-label="Chỉ xem tên" />}
+        </button>
       </div>
       {expanded[key] && <ul className="ml-3 border-l border-slate-200 pl-1 dark:border-slate-800">
-        {state?.children.map(child => treeNode({ root: node.root, path: child.path }, child.name))}
+        {state?.children.map(child => treeNode({ root: node.root, path: child.path }, child.name, child.readable))}
         {state?.busy && <li className="p-1.5 text-xs text-slate-500">Đang tải…</li>}
         {state?.error && <li className="p-1.5 text-xs text-rose-700 dark:text-rose-300">{state.error} <button className="underline" onClick={() => loadTree(node, state.page)}>Thử lại</button></li>}
         {state && !state.busy && !state.error && state.page * treePageSize < state.total && <li><button type="button" className="p-1.5 text-xs underline" onClick={() => loadTree(node, state.page + 1)}>Tải thêm</button></li>}
@@ -247,83 +305,193 @@ export default function FileManager({ serverId }: { serverId: string }) {
   const parts = location.path ? location.path.split('/') : [];
   const writable = roots.some(root => root.id === location.root && root.mode === 'READ_WRITE') && listing?.directory.writable;
   const creation = modal?.kind === 'newFile' || modal?.kind === 'newDirectory';
+  const directory = location;
+  const entries = listing?.entries ?? [];
+  const selectedEntries = entries.filter(entry => selected.includes(entry.path));
+  const display = (next: Location) => displayPath(next, fullFilesystem);
+
+  function openPrimary(entry: FileEntry) {
+    if (!entry.readable) return;
+    if (entry.type === 'directory') go({ root: directory.root, path: entry.path });
+    if (entry.type === 'file') openEntry(entry, 'preview');
+  }
+
+  function showMenu(entry: FileEntry, x: number, y: number, trigger?: HTMLButtonElement) {
+    if (!selected.includes(entry.path)) setSelected([entry.path]);
+    setMenu({
+      entry, trigger,
+      x: Math.max(8, Math.min(x, window.innerWidth - 208)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 112)),
+    });
+  }
+
+  function toggleSelection(path: string) {
+    setSelected(previous => previous.includes(path) ? previous.filter(item => item !== path) : [...previous, path]);
+  }
+
+  function entryControls(entry: FileEntry) {
+    const Icon = fileIcon(entry);
+    const label = entry.type === 'file' && entry.readable ? `Xem ${entry.name}` : entry.name;
+    const icon = <Icon className={`size-5 shrink-0 ${entry.type === 'directory' ? 'fill-amber-300 text-amber-600 dark:text-amber-300' : 'text-slate-500 dark:text-indigo-200'}`} aria-hidden />;
+    return <div className="flex min-w-0 items-center gap-2">
+      {icon}
+      {entry.readable && (entry.type === 'directory' || entry.type === 'file')
+        ? <button type="button" title={entry.name} aria-label={label} onClick={() => openPrimary(entry)} className="min-w-0 truncate text-left font-medium hover:underline">{entry.name}</button>
+        : <span className="truncate" title={entry.name}>{entry.name}</span>}
+    </div>;
+  }
+
+  function entryMenuButton(entry: FileEntry) {
+    return <button type="button" title="Thao tác" aria-label={`Thao tác ${entry.name}`} aria-expanded={menu?.entry.path === entry.path}
+      className={iconButton} onClick={event => {
+        const anchor = event.currentTarget.getBoundingClientRect();
+        if (menu?.entry.path === entry.path) setMenu(null);
+        else showMenu(entry, anchor.right - 196, anchor.bottom + 4, event.currentTarget);
+      }}><Ellipsis className="size-4" aria-hidden /></button>;
+  }
+
   return <section aria-label="File Manager" className="min-w-0 space-y-3">
-    <form className="flex flex-wrap items-center gap-2" onSubmit={changePath}>
+    <div role="toolbar" aria-label="Điều hướng và thao tác tệp" className="flex flex-wrap items-center gap-2">
       <button type="button" title="Quay lại" aria-label="Quay lại" className={button} disabled={!history.length || modalBusy} onClick={() => {
         const previous = history.at(-1); if (!previous) return;
+        setAhead(items => [...items, directory]);
         setHistory(items => items.slice(0, -1)); go(previous, false);
       }}><ArrowLeft className="size-4" /></button>
+      <button type="button" title="Tiến tới" aria-label="Tiến tới" className={button} disabled={!ahead.length || modalBusy} onClick={() => {
+        const next = ahead.at(-1); if (!next) return;
+        setHistory(items => [...items, directory]);
+        setAhead(items => items.slice(0, -1)); go(next, false);
+      }}><ArrowRight className="size-4" /></button>
       <button type="button" title="Thư mục cha" aria-label="Thư mục cha" className={button} disabled={!location.path || modalBusy} onClick={() => go({ ...location, path: parentPath(location.path) })}><ArrowUp className="size-4" /></button>
       <button type="button" title="Làm mới thư mục" aria-label="Làm mới thư mục" className={button} disabled={(!listing && !listError) || modalBusy} onClick={() => setReload(i => i + 1)}><RefreshCw className="size-4" /></button>
-      <label className="min-w-36 flex-1"><span className="sr-only">Đường dẫn</span><input className={input} value={pathInput} maxLength={1058} onChange={event => setPathInput(event.target.value)} /></label>
-      <button type="submit" className={button} disabled={modalBusy}>Mở</button>
-    </form>
+      {editingPath
+        ? <form onSubmit={changePath} className="flex min-w-44 flex-1 items-center gap-1">
+          <input autoFocus aria-label="Đường dẫn" className={input} value={pathInput} maxLength={1058}
+            onChange={event => setPathInput(event.target.value)} onKeyDown={event => {
+              if (event.key === 'Escape') { setEditingPath(false); setPathError(''); }
+            }} />
+          <button type="submit" className={button}>Mở</button>
+        </form>
+        : <div className="flex min-h-9 min-w-44 flex-1 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 dark:border-slate-700 dark:bg-[#0c1425]">
+          <HardDrive className="size-4 shrink-0 text-blue-600 dark:text-sky-400" aria-hidden />
+          <nav aria-label="Đường dẫn thư mục" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 text-sm">
+            {[fullFilesystem ? '/' : location.root, ...parts].map((part, index) => <span key={index} className="inline-flex shrink-0 items-center gap-1">
+              {index > 0 && <ChevronRight className="size-3 shrink-0 text-slate-400" aria-hidden />}
+              <button type="button" className="max-w-40 truncate rounded px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800" title={part} disabled={modalBusy}
+                aria-current={index === parts.length ? 'location' : undefined} onClick={() => go({ root: location.root, path: parts.slice(0, index).join('/') })}>{part}</button>
+            </span>)}
+          </nav>
+          <button type="button" className={iconButton} title="Nhập đường dẫn" aria-label="Nhập đường dẫn" disabled={modalBusy} onClick={() => {
+            setPathInput(display(location));
+            setEditingPath(true);
+          }}><Pencil className="size-3.5 text-slate-500 dark:text-slate-400" aria-hidden /></button>
+        </div>}
+      <form className="flex min-h-9 min-w-44 flex-1 items-center rounded-lg border border-slate-200 bg-white px-1 focus-within:border-blue-500 lg:max-w-64 dark:border-slate-700 dark:bg-[#0c1425]" onSubmit={event => {
+        event.preventDefault(); setPage(1); setSearch(searchInput.trim());
+      }}>
+        <input type="search" aria-label="Tìm theo tên" placeholder="Tìm trong thư mục…" className="min-w-0 flex-1 bg-transparent pl-2 text-sm outline-none" value={searchInput} maxLength={100}
+          onChange={event => { setSearchInput(event.target.value); if (!event.target.value && search) { setSearch(''); setPage(1); } }} />
+        <button type="submit" aria-label="Tìm" className={iconButton}><Search className="size-4" aria-hidden /></button>
+      </form>
+      <button type="button" className={button} disabled={!writable || modalBusy} title={listing && !writable ? 'Thư mục chỉ đọc' : undefined} onClick={() => openCreate('newDirectory')}><Plus className="size-4" /> Thư mục<span className="sr-only"> mới</span></button>
+      <button type="button" className={button} disabled={!writable || modalBusy} title={listing && !writable ? 'Thư mục chỉ đọc' : undefined} onClick={() => openCreate('newFile')}><Plus className="size-4" /> Tệp<span className="sr-only"> mới</span></button>
+      <button type="button" className={button} aria-label="Tệp ẩn" title="Tệp ẩn" aria-pressed={hidden} onClick={() => {
+        setHidden(!hidden); setPage(1); setTree({}); setExpanded({ [virtualPath(location)]: true });
+        for (const controller of treeRequests.current.values()) controller.abort();
+        treeRequests.current.clear();
+      }}>{hidden ? <Eye className="size-4 text-blue-500" /> : <EyeOff className="size-4" />}</button>
+      <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-[#10192b]">
+        {([['list', List, 'Danh sách'], ['grid', LayoutGrid, 'Lưới']] as const).map(([mode, Icon, label]) =>
+          <button key={mode} type="button" className={`${iconButton} ${view === mode ? 'bg-blue-100 text-blue-700 dark:bg-slate-700 dark:text-sky-300' : ''}`}
+            aria-label={label} title={label} aria-pressed={view === mode} onClick={() => { setMenu(null); setView(mode); }}><Icon className="size-4" aria-hidden /></button>)}
+      </div>
+    </div>
     {pathError && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{pathError}</p>}
-    <nav aria-label="Đường dẫn thư mục" className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-slate-600 dark:text-slate-300">
-      {[location.root, ...parts].map((part, index) => <span key={index} className="inline-flex min-w-0 items-center gap-1">
-        {index > 0 && <ChevronRight className="size-3 shrink-0" />}
-        <button type="button" disabled={modalBusy} aria-current={index === parts.length ? 'location' : undefined} className="min-w-0 break-all hover:underline" onClick={() => go({ root: location.root, path: parts.slice(0, index).join('/') })}>{part}</button>
-      </span>)}
-    </nav>
-    <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[190px_minmax(0,1fr)]">
-      <details open className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#0d1424]">
-        <summary className="mb-2 cursor-pointer text-xs font-semibold">Workspaces</summary>
-        <ul>{roots.map(root => treeNode({ root: root.id, path: '' }, root.id))}</ul>
-      </details>
-      <div className="min-w-0 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0d1424]">
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3 dark:border-slate-800">
-          <form className="flex min-w-48 flex-1 items-center gap-2" onSubmit={event => { event.preventDefault(); setPage(1); setSearch(searchInput); }}>
-            <input aria-label="Tìm theo tên" placeholder="Tìm theo tên trong thư mục" className={input} value={searchInput} maxLength={100} onChange={event => setSearchInput(event.target.value)} />
-            <button type="submit" aria-label="Tìm" className={button}><Search className="size-4" /></button>
-          </form>
-          <label className="flex items-center gap-1.5 px-1 text-xs"><input type="checkbox" checked={hidden} onChange={event => {
-            setHidden(event.target.checked); setPage(1); setTree({}); setExpanded({});
-            for (const controller of treeRequests.current.values()) controller.abort();
-            treeRequests.current.clear();
-          }} /> Tệp ẩn</label>
-          <button type="button" className={button} disabled={!writable || modalBusy} onClick={() => openCreate('newDirectory')}><FolderPlus className="size-4" /> Thư mục mới</button>
-          <button type="button" className={button} disabled={!writable || modalBusy} onClick={() => openCreate('newFile')}><FilePlus className="size-4" /> Tệp mới</button>
+    <div className="grid min-w-0 items-stretch gap-3 lg:min-h-[max(26rem,calc(100dvh-14rem))] lg:grid-cols-[clamp(12rem,18vw,16rem)_minmax(0,1fr)]">
+      <details open className={`${card} lg:overflow-hidden`}>
+        <summary className="cursor-pointer border-b border-slate-200 px-3 py-3 text-xs font-semibold uppercase tracking-wide dark:border-slate-800">Explorer</summary>
+        <div className="max-h-48 overflow-auto px-2 py-2 lg:max-h-[calc(100dvh-17rem)]">
+          <ul>{roots.map(root => treeNode({ root: root.id, path: '' }, fullFilesystem ? '/' : root.id))}</ul>
         </div>
+      </details>
+      <div className={`flex flex-col overflow-hidden ${card}`}>
         {!listing && !listError && <p role="status" className="p-4 text-sm text-slate-500">{listStatus === 'RUNNING' ? 'Agent đang đọc thư mục…' : 'Đang chờ Agent…'}</p>}
         {listError && <p role="alert" className="p-4 text-sm text-rose-700 dark:text-rose-300">{listError}</p>}
         {listing && <>
-          {!listing.directory.writable && <p className="px-3 pt-2 text-xs text-slate-500 dark:text-slate-400">Thư mục chỉ đọc với quyền hiện tại của Agent.</p>}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400"><tr>
-                <th className="p-2.5" aria-sort={sort === 'asc' ? 'ascending' : 'descending'}><button type="button" className="inline-flex items-center gap-1" onClick={() => { setSort(sort === 'asc' ? 'desc' : 'asc'); setPage(1); }}>Tên <ArrowUpDown className="size-3" /></button></th>
-                <th className="hidden p-2 sm:table-cell">Loại</th><th className="hidden p-2 sm:table-cell">Kích thước</th><th className="hidden p-2 md:table-cell">Chỉnh sửa</th><th className="hidden p-2 md:table-cell">Quyền</th><th className="hidden p-2 md:table-cell">Owner</th><th className="p-2">Thao tác</th>
+          {view === 'list' ? <div className="overflow-x-auto">
+            <table className="w-full table-fixed text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50/80 text-xs text-slate-600 dark:border-slate-700 dark:bg-[#101a2d] dark:text-slate-300"><tr>
+                <th className="w-10 px-3 py-3"><input aria-label="Chọn tất cả mục trên trang" type="checkbox" className={selection} disabled={!entries.length}
+                  checked={entries.length > 0 && selectedEntries.length === entries.length} onChange={event => setSelected(event.target.checked ? entries.map(entry => entry.path) : [])} /></th>
+                <th className="py-3" aria-sort={sort === 'asc' ? 'ascending' : 'descending'}><button type="button" aria-label="Sắp xếp theo tên" className="inline-flex items-center gap-1.5" onClick={() => { setSort(sort === 'asc' ? 'desc' : 'asc'); setPage(1); }}>Tên <ArrowUpDown className="size-3" /></button></th>
+                <th className="hidden w-[13%] px-2 md:table-cell">Loại</th><th className="hidden w-[12%] px-2 sm:table-cell">Kích thước</th>
+                <th className="hidden w-[19%] px-2 xl:table-cell">Chỉnh sửa</th><th className="hidden w-[10%] px-2 xl:table-cell">Quyền</th>
+                <th className="hidden w-[13%] px-2 xl:table-cell">Owner</th><th className="w-11"><span className="sr-only">Thao tác</span></th>
               </tr></thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {listing.entries.map(entry => { const Icon = fileIcon(entry); return <tr key={entry.path} onDoubleClick={() => { if (entry.type === 'directory' && entry.readable) go({ root: location.root, path: entry.path }); }}>
-                  <td className="p-2.5"><div className="flex items-center gap-2"><Icon className={`size-4 shrink-0 ${entry.type === 'directory' ? 'text-blue-500' : 'text-slate-500'}`} />
-                    {entry.type === 'directory' ? <button type="button" disabled={!entry.readable || modalBusy} className="max-w-48 truncate text-left hover:underline disabled:opacity-50" title={entry.name} onClick={() => go({ root: location.root, path: entry.path })}>{entry.name}</button>
-                      : <span className="max-w-48 truncate" title={entry.name}>{entry.name}</span>}
-                  </div></td>
-                  <td className="hidden p-2 sm:table-cell">{titleType[entry.type]}</td><td className="hidden whitespace-nowrap p-2 sm:table-cell">{entry.type === 'file' ? formatBytes(entry.size) : '—'}</td>
-                  <td className="hidden whitespace-nowrap p-2 md:table-cell">{formatDateTime(entry.modifiedAt)}</td><td className="hidden p-2 font-mono md:table-cell">{entry.mode}</td><td className="hidden p-2 md:table-cell">{entry.owner ?? '—'}</td>
-                  <td className="p-2"><div className="flex gap-1">{entry.type === 'file' && entry.readable && <button type="button" aria-label={`Xem ${entry.name}`} title="Xem tệp" className={button} onClick={() => openEntry(entry, 'preview')}><Eye className="size-3.5" /></button>}
-                    <button type="button" aria-label={`Thông tin ${entry.name}`} title="Thông tin" className={button} onClick={() => openEntry(entry, 'stat')}><Info className="size-3.5" /></button></div></td>
-                </tr>; })}
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {entries.map(entry => <tr key={entry.path}
+                  className={selected.includes(entry.path) ? 'bg-blue-50 dark:bg-blue-700/25' : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'}
+                  onContextMenu={event => { event.preventDefault(); showMenu(entry, event.clientX, event.clientY); }}
+                  onDoubleClick={event => { if (!(event.target instanceof Element) || !event.target.closest('button,input')) openPrimary(entry); }}>
+                  <td className="px-3"><input aria-label={`Chọn ${entry.name}`} type="checkbox" className={selection} checked={selected.includes(entry.path)} onChange={() => toggleSelection(entry.path)} /></td>
+                  <td className="py-2.5 pr-2">{entryControls(entry)}</td>
+                  <td className="hidden truncate px-2 text-xs md:table-cell">{titleType[entry.type]}</td>
+                  <td className="hidden truncate px-2 text-xs sm:table-cell">{entry.type === 'file' ? formatBytes(entry.size) : '—'}</td>
+                  <td className="hidden truncate px-2 text-xs xl:table-cell">{formatDateTime(entry.modifiedAt)}</td>
+                  <td className="hidden px-2 xl:table-cell"><span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-xs dark:border-slate-700 dark:bg-[#172339]">{entry.mode}</span></td>
+                  <td className="hidden truncate px-2 text-xs xl:table-cell" title={entry.owner ?? undefined}>{entry.owner ?? '—'}</td>
+                  <td>{entryMenuButton(entry)}</td>
+                </tr>)}
               </tbody>
             </table>
-          </div>
+          </div> : <ul className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-2 p-3">
+            {entries.map(entry => <li key={entry.path} className={`min-w-0 rounded-lg border border-slate-200 px-2 py-2 text-sm dark:border-slate-700 ${selected.includes(entry.path) ? 'bg-blue-50 dark:bg-blue-700/25' : ''}`}
+              onContextMenu={event => { event.preventDefault(); showMenu(entry, event.clientX, event.clientY); }}>
+              <div className="flex items-center justify-between">
+                <input aria-label={`Chọn ${entry.name}`} type="checkbox" className={selection} checked={selected.includes(entry.path)} onChange={() => toggleSelection(entry.path)} />
+                {entryMenuButton(entry)}
+              </div>
+              {entryControls(entry)}
+              <p className="mt-1 truncate pl-7 text-xs text-slate-500 dark:text-slate-400">{entry.type === 'file' ? formatBytes(entry.size) : titleType[entry.type]}</p>
+            </li>)}
+          </ul>}
           {!listing.entries.length && <p className="p-4 text-sm text-slate-500">{search ? 'Không tìm thấy tên phù hợp.' : 'Thư mục trống.'}</p>}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 p-3 text-xs dark:border-slate-800">
-            <span>{listing.total} mục · Trang {page}/{Math.max(1, Math.ceil(listing.total / pageSize))}</span>
-            <div className="flex gap-2"><button type="button" className={button} disabled={page <= 1} onClick={() => setPage(page - 1)}>Trước</button><button type="button" className={button} disabled={page * pageSize >= listing.total} onClick={() => setPage(page + 1)}>Sau</button></div>
+          <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-200 bg-slate-50/80 px-3 py-2.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-[#101a2d] dark:text-slate-300">
+            <span className="flex min-w-0 items-center gap-2"><Folder className="size-4 shrink-0 text-blue-500" aria-hidden />
+              <span className="truncate">{selectedEntries.length ? `Đã chọn ${selectedEntries.length} mục${selectedEntries.length === 1 ? `: ${selectedEntries[0].name}` : ''}` : writable ? 'Chưa chọn mục' : 'Chỉ đọc'}</span>
+            </span>
+            <span className="ml-auto">Tổng: {listing.total} mục</span>
+            <span className="max-w-36 truncate border-l border-slate-200 pl-3 dark:border-slate-700" title={display(location)}>{display(location)}</span>
+            {listing.total > pageSize && <div className="flex items-center gap-2">
+              <button type="button" className={button} disabled={page <= 1} onClick={() => setPage(page - 1)}>Trước</button>
+              <span>{page}/{Math.ceil(listing.total / pageSize)}</span>
+              <button type="button" className={button} disabled={page * pageSize >= listing.total} onClick={() => setPage(page + 1)}>Sau</button>
+            </div>}
           </div>
         </>}
       </div>
     </div>
 
+    {menu && createPortal(<div ref={menuRef} role="group" aria-label={`Thao tác cho ${menu.entry.name}`}
+      className={`fixed z-50 w-48 p-1.5 shadow-xl dark:bg-[#151e30] ${card}`} style={{ left: menu.x, top: menu.y }}>
+      {menu.entry.readable && (menu.entry.type === 'directory' || menu.entry.type === 'file') &&
+        <button type="button" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-700" onClick={() => {
+          setMenu(null); openPrimary(menu.entry);
+        }}>
+          {menu.entry.type === 'directory' ? <FolderOpen className="size-4" /> : <Eye className="size-4" />}
+          {menu.entry.type === 'directory' ? 'Mở thư mục' : 'Xem tệp'}
+        </button>}
+      <button type="button" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-700" onClick={() => {
+        setMenu(null); openEntry(menu.entry, 'stat');
+      }}><Info className="size-4" /> Thông tin</button>
+    </div>, document.body)}
     {notice && createPortal(<div role="status" className="fixed right-4 bottom-4 z-50 flex w-max max-w-[calc(100%-2rem)] items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900 shadow-lg dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
       <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
       <span className="min-w-0 break-all">{notice}</span>
       <button type="button" aria-label="Đóng thông báo" className="ml-2 shrink-0 opacity-70 hover:opacity-100" onClick={() => setNotice('')}><X className="size-4" /></button>
     </div>, document.body)}
     {modal && <Dialog title={'entry' in modal ? modal.entry.name : modal.kind === 'newFile' ? 'Tạo tệp' : 'Tạo thư mục'} busy={Boolean(creation && modalBusy)} close={closeModal}>
-      <p className="mb-3 break-all text-xs text-slate-500 dark:text-slate-400">{virtualPath('entry' in modal ? { ...location, path: modal.entry.path } : location)}</p>
+      <p className="mb-3 break-all text-xs text-slate-500 dark:text-slate-400">{display('entry' in modal ? { ...location, path: modal.entry.path } : location)}</p>
       {modal.kind === 'preview' && preview && <Suspense fallback={<p role="status">Đang mở trình xem…</p>}><FilePreview preview={preview} /></Suspense>}
       {modal.kind === 'stat' && stat && <dl className="grid grid-cols-2 gap-3 text-sm">
         <div><dt>Loại</dt><dd>{titleType[stat.type]}</dd></div><div><dt>Kích thước</dt><dd>{stat.type === 'file' ? formatBytes(stat.size) : '—'}</dd></div>
