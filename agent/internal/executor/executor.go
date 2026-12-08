@@ -50,9 +50,10 @@ func (e Executor) Execute(parent context.Context, task client.Task) client.Resul
 		}
 		ctx, cancel := context.WithTimeout(parent, min(15*time.Second, time.Duration(task.TimeoutSeconds)*time.Second))
 		defer cancel()
-		data, code := files.Execute(ctx, task.Action, task.Payload, e.statePath)
+		data, code, diagnostic := files.ExecuteDiagnosed(ctx, task.Action, task.Payload, e.statePath)
 		if code != "" {
 			result.ErrorCode = code
+			result.FileStage, result.FileCause = diagnostic.Stage, diagnostic.Cause
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				result.Status, result.ErrorCode = "TIMEOUT", "TASK_TIMEOUT"
 			}

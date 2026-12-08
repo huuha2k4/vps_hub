@@ -3,11 +3,59 @@ package files
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestRootLookupDoesNotRequireMountInfo(t *testing.T) {
+	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	for _, fallback := range []bool{false, true} {
+		scope := fileScope{full: true, root: fd, rootPath: "/", useOpenat: fallback, mountErr: syscallStage{"mountinfo_open", unix.EACCES}}
+		result, code := scope.list(context.Background(), request{Limit: 1, Search: "usr"}, "READ_WRITE")
+		if code != "" || result.(map[string]any)["directory"].(Entry).Path != "" {
+			t.Fatalf("root directory depends on mountinfo: %v", code)
+		}
+	}
+}
+
+func TestOpenatFallbackRejectsSymlinkAndMovedDirectory(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "inside"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("inside", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	scope := fileScope{root: fd, rootPath: root, useOpenat: true}
+	if _, err := scope.open(fd, "", "link", unix.O_RDONLY|unix.O_DIRECTORY, 0); err == nil {
+		t.Fatal("the fallback followed a symlink")
+	}
+	child, err := scope.open(fd, "", "inside", unix.O_PATH|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(child)
+	if err := os.Rename(filepath.Join(root, "inside"), filepath.Join(root, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scope.open(child, "inside", ".", unix.O_RDONLY|unix.O_DIRECTORY, 0); !errors.Is(err, unix.EXDEV) {
+		t.Fatalf("expected moved directory to be rejected: %v", err)
+	}
+}
 
 func TestFullFilesystemOptIn(t *testing.T) {
 	workspace := fileFixture(t)

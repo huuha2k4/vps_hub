@@ -97,7 +97,12 @@ func (p Poller) executeTask(ctx context.Context, credential string, task client.
 			break
 		}
 	}
-	p.Logger.Info("task completed locally", "action", safeAction(task.Action), "delivered", err == nil)
+	p.Logger.Info("task completed locally", "action", safeAction(task.Action), "delivered", err == nil,
+		"status", result.Status, "error_code", result.ErrorCode)
+	if result.FileTask && result.FileStage != "" {
+		p.Logger.Warn("file task diagnostic", "action", safeAction(task.Action), "error_code", result.ErrorCode,
+			"stage", result.FileStage, "cause", result.FileCause)
+	}
 	p.Logger.Debug("task timings", "execution_ms", executed.Sub(started).Milliseconds(), "submit_ms", time.Since(executed).Milliseconds())
 	return err
 }

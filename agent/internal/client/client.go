@@ -72,6 +72,8 @@ func (err RetryError) Error() string { return ErrUnavailable.Error() }
 func (err RetryError) Unwrap() error { return ErrUnavailable }
 
 type Result struct {
+	FileStage  string `json:"-"`
+	FileCause  string `json:"-"`
 	FileTask   bool   `json:"-"`
 	LeaseToken string `json:"leaseToken"`
 	Status     string `json:"status"`

@@ -2,7 +2,9 @@ package files
 
 import (
 	"bufio"
+	"errors"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -13,10 +15,14 @@ import (
 
 type fileScope struct {
 	root      int
+	rootPath  string
 	full      bool
+	useOpenat bool
 	mounts    map[uint64]fileMount
 	devices   map[string]int
 	protected []string
+	mountErr  error
+	diag      *Diagnostic
 }
 
 var protectedTrees = []string{
@@ -89,6 +95,7 @@ type fileMount struct {
 }
 
 var unescapeMount = strings.NewReplacer("\\040", " ", "\\011", "\t", "\\012", "\n", "\\134", "\\")
+var errMountTableLimit = errors.New("mount table exceeds budget")
 
 func mountTable(input io.Reader) (map[uint64]fileMount, map[string]int, error) {
 	mounts := make(map[uint64]fileMount)
@@ -98,7 +105,10 @@ func mountTable(input io.Reader) (map[uint64]fileMount, map[string]int, error) {
 	for rows.Scan() {
 		left, right, ok := strings.Cut(rows.Text(), " - ")
 		fields, info := strings.Fields(left), strings.Fields(right)
-		if !ok || len(fields) < 6 || len(info) < 3 || len(mounts) >= 4096 {
+		if len(mounts) >= 4096 {
+			return nil, nil, errMountTableLimit
+		}
+		if !ok || len(fields) < 6 || len(info) < 3 {
 			return nil, nil, unix.EINVAL
 		}
 		id, err := strconv.ParseUint(fields[0], 10, 64)
@@ -109,7 +119,7 @@ func mountTable(input io.Reader) (map[uint64]fileMount, map[string]int, error) {
 		devices[fields[2]]++
 	}
 	if bounded.N == 0 {
-		return nil, nil, unix.EINVAL
+		return nil, nil, errMountTableLimit
 	}
 	return mounts, devices, rows.Err()
 }
@@ -147,25 +157,54 @@ func mountStat(fd int) (unix.Statx_t, error) {
 	return stat, err
 }
 
-func (scope fileScope) permitsStep(parent, next int, absolute string) bool {
+func (scope fileScope) checkMountStep(parent, next int, absolute string) error {
 	from, parentErr := mountStat(parent)
+	if parentErr != nil {
+		return syscallStage{"mount_parent_statx", parentErr}
+	}
 	to, nextErr := mountStat(next)
-	if parentErr != nil || nextErr != nil {
-		return false
+	if nextErr != nil {
+		return syscallStage{"mount_target_statx", nextErr}
 	}
 	if from.Mnt_id == to.Mnt_id {
-		return true
+		return nil
 	}
 	device := strconv.FormatUint(uint64(to.Dev_major), 10) + ":" + strconv.FormatUint(uint64(to.Dev_minor), 10)
-	return scope.mounts[to.Mnt_id].device == device && scope.permitsMount(from.Mnt_id, to.Mnt_id, absolute)
+	if scope.mounts[to.Mnt_id].device != device || !scope.permitsMount(from.Mnt_id, to.Mnt_id, absolute) {
+		return syscallStage{"mount_policy", unix.EXDEV}
+	}
+	return nil
 }
 
-func (scope fileScope) open(parent int, base, relative string, flags, mode uint64) (int, error) {
-	if !scope.full || relative == "." {
-		return open(parent, relative, flags, mode)
+func (scope *fileScope) loadMounts() error {
+	if scope.mounts != nil || scope.mountErr != nil {
+		return scope.mountErr
 	}
-	if relative == "" {
-		relative = "."
+	info, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		scope.mountErr = syscallStage{"mountinfo_open", err}
+		return scope.mountErr
+	}
+	defer info.Close()
+	scope.mounts, scope.devices, err = mountTable(info)
+	if err != nil {
+		scope.mountErr = syscallStage{"mountinfo_parse", err}
+	}
+	return scope.mountErr
+}
+
+func (scope *fileScope) open(parent int, base, relative string, flags, mode uint64) (int, error) {
+	if scope.useOpenat {
+		return scope.openByComponent(parent, base, relative, flags, mode)
+	}
+	start, err := open(parent, relative, flags, mode)
+	if !scope.full || relative == "" || relative == "." || !errors.Is(err, unix.EXDEV) {
+		return start, err
+	}
+	// The restricted open proves ordinary lookups stay on the starting mount.
+	// Root and same-mount access remain independent of procfs and statx.
+	if err := scope.loadMounts(); err != nil {
+		return -1, err
 	}
 	parts := strings.Split(relative, "/")
 	fd := parent
@@ -177,9 +216,11 @@ func (scope fileScope) open(parent int, base, relative string, flags, mode uint6
 		}
 		// Resolve each step as O_PATH first. It cannot invoke a device or FIFO open.
 		next, err := unix.Openat2(fd, name, &unix.OpenHow{Flags: probeFlags, Resolve: confined &^ unix.RESOLVE_NO_XDEV})
-		if err == nil && !scope.permitsStep(fd, next, path.Join("/", base, strings.Join(parts[:index+1], "/"))) {
-			unix.Close(next)
-			err = unix.EXDEV
+		if err == nil {
+			err = scope.checkMountStep(fd, next, path.Join("/", base, strings.Join(parts[:index+1], "/")))
+			if err != nil {
+				unix.Close(next)
+			}
 		}
 		if fd != parent {
 			unix.Close(fd)
@@ -198,6 +239,137 @@ func (scope fileScope) open(parent int, base, relative string, flags, mode uint6
 		return opened, err
 	}
 	return fd, nil
+}
+
+func (scope *fileScope) openRoot(name string) (int, error) {
+	scope.rootPath = name
+	flags := unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC
+	fd, err := unix.Openat2(unix.AT_FDCWD, name, &unix.OpenHow{
+		Flags: uint64(flags), Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if !errors.Is(err, unix.ENOSYS) {
+		return fd, err
+	}
+	scope.useOpenat = true
+	fd, err = unix.Open("/", flags|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return -1, syscallStage{"workspace_anchor_openat", err}
+	}
+	// This path is chosen in the local policy. It may intentionally select a mounted workspace.
+	if name != "/" {
+		for _, component := range strings.Split(strings.TrimPrefix(name, "/"), "/") {
+			next, openErr := unix.Openat(fd, component, flags|unix.O_NOFOLLOW, 0)
+			unix.Close(fd)
+			if openErr != nil {
+				return -1, syscallStage{"workspace_root_openat", openErr}
+			}
+			fd = next
+		}
+	}
+	if err := verifyDescriptorPath(fd, name); err != nil {
+		unix.Close(fd)
+		return -1, err
+	}
+	return fd, nil
+}
+
+func verifyDescriptorPath(fd int, expected string) error {
+	actual, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
+	if err != nil {
+		return syscallStage{"descriptor_path", err}
+	}
+	if actual != expected {
+		return syscallStage{"descriptor_moved", unix.EXDEV}
+	}
+	return nil
+}
+
+func (scope *fileScope) openByComponent(parent int, base, relative string, flags, mode uint64) (int, error) {
+	// The only non-segment lookup is "." on an existing descriptor. Every
+	// request segment is checked before opening it with O_NOFOLLOW.
+	expected := path.Join(scope.rootPath, base)
+	if err := verifyDescriptorPath(parent, expected); err != nil {
+		return -1, err
+	}
+	if relative == "" || relative == "." {
+		fd, err := unix.Openat(parent, ".", int(flags)|unix.O_CLOEXEC|unix.O_NOFOLLOW, uint32(mode))
+		if err != nil {
+			return -1, err
+		}
+		if flags&unix.O_TMPFILE != unix.O_TMPFILE {
+			if err := verifyDescriptorPath(fd, expected); err != nil {
+				unix.Close(fd)
+				return -1, err
+			}
+		}
+		return fd, nil
+	}
+	if code := safePath(relative); code != "" {
+		return -1, unix.EACCES
+	}
+
+	parts := strings.Split(relative, "/")
+	current := parent
+	for index, segment := range parts {
+		leaf := index == len(parts)-1
+		probeFlags := unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC
+		if !leaf || flags&unix.O_DIRECTORY != 0 {
+			probeFlags |= unix.O_DIRECTORY
+		}
+		next, err := unix.Openat(current, segment, probeFlags, 0)
+		expected = path.Join(expected, segment)
+		if err == nil {
+			err = scope.checkOpenatStep(current, next, expected)
+			if err != nil {
+				unix.Close(next)
+			}
+		}
+		if current != parent {
+			unix.Close(current)
+		}
+		if err != nil {
+			return -1, err
+		}
+		current = next
+	}
+	if err := verifyDescriptorPath(current, expected); err != nil {
+		unix.Close(current)
+		return -1, err
+	}
+	if flags&unix.O_PATH != 0 {
+		return current, nil
+	}
+	defer unix.Close(current)
+	// Only an already verified directory is reopened for reading.
+	fd, err := unix.Openat(current, ".", int(flags)|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode))
+	if err == nil {
+		err = verifyDescriptorPath(fd, expected)
+		if err != nil {
+			unix.Close(fd)
+		}
+	}
+	return fd, err
+}
+
+func (scope *fileScope) checkOpenatStep(parent, child int, expected string) error {
+	from, err := mountStat(parent)
+	if err != nil {
+		return syscallStage{"mount_parent_statx", err}
+	}
+	to, err := mountStat(child)
+	if err != nil {
+		return syscallStage{"mount_target_statx", err}
+	}
+	if from.Mnt_id == to.Mnt_id {
+		return nil
+	}
+	if !scope.full {
+		return syscallStage{"mount_policy", unix.EXDEV}
+	}
+	if err := scope.loadMounts(); err != nil {
+		return err
+	}
+	return scope.checkMountStep(parent, child, expected)
 }
 
 func privateKeyContent(data []byte) bool {

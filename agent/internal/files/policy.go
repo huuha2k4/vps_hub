@@ -122,29 +122,41 @@ func policyFilename() string {
 	return name
 }
 
-func loadPolicy() (policy, string) {
+func loadPolicy(diagnostic *Diagnostic) (policy, string) {
 	name := policyFilename()
 	fd, err := unix.Open(name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return policy{}, ""
 	}
 	if err != nil {
+		diagnostic.note("policy_open", err)
 		return policy{}, unavailable
 	}
 	file := os.NewFile(uintptr(fd), "policy")
 	defer file.Close()
 	var stat unix.Stat_t
-	if unix.Fstat(fd, &stat) != nil || stat.Uid != 0 || stat.Mode&022 != 0 || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Size > 16*1024 {
+	if err := unix.Fstat(fd, &stat); err != nil {
+		diagnostic.note("policy_stat", err)
+		return policy{}, unavailable
+	}
+	if stat.Uid != 0 || stat.Mode&022 != 0 || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Size > 16*1024 {
+		diagnostic.note("policy_file_permissions_or_type", nil)
 		return policy{}, unavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(file, 16*1024+1))
+	if err != nil {
+		diagnostic.note("policy_read", err)
+		return policy{}, unavailable
+	}
 	var parsed policy
-	if err != nil || len(data) > 16*1024 || !decode(data, &parsed) || len(parsed.Roots) > 8 || parsed.PreviewBytes < 0 || parsed.PreviewBytes > maxPreview {
+	if len(data) > 16*1024 || !decode(data, &parsed) || len(parsed.Roots) > 8 || parsed.PreviewBytes < 0 || parsed.PreviewBytes > maxPreview {
+		diagnostic.note("policy_format", nil)
 		return policy{}, unavailable
 	}
 	ids := make(map[string]bool)
 	for _, root := range parsed.Roots {
 		if !rootID.MatchString(root.ID) || ids[root.ID] || !allowedRoot(root.Path) || (root.Mode != "READ_ONLY" && root.Mode != "READ_WRITE") {
+			diagnostic.note("policy_workspace", nil)
 			return policy{}, unavailable
 		}
 		ids[root.ID] = true

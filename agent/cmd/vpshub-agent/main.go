@@ -21,7 +21,7 @@ import (
 	"vpshub/agent/internal/updater"
 )
 
-var version = "0.4.1"
+var version = "0.4.2"
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {

@@ -1,15 +1,41 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"vpshub/agent/internal/client"
 )
+
+func TestFileTaskDiagnosticsKeepResultAndDeliverySeparate(t *testing.T) {
+	var log bytes.Buffer
+	poller := Poller{
+		Backend: new(fakeBackend),
+		Logger:  slog.New(slog.NewJSONHandler(&log, nil)),
+		Execute: func(context.Context, client.Task) client.Result {
+			return client.Result{FileTask: true, Status: "FAILED", ErrorCode: "FILE_UNAVAILABLE",
+				FileStage: "directory_open", FileCause: "function not implemented"}
+		},
+	}
+	task := client.Task{Action: "FILE_LIST", Payload: []byte("private-path-fixture"), TimeoutSeconds: 15, LeaseExpiresAt: time.Now().Add(time.Minute)}
+	if err := poller.executeTask(context.Background(), "", task, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{`"delivered":true`, `"status":"FAILED"`, `"error_code":"FILE_UNAVAILABLE"`, `"stage":"directory_open"`} {
+		if !strings.Contains(log.String(), expected) {
+			t.Errorf("missing log field %s", expected)
+		}
+	}
+	if strings.Contains(log.String(), "private-path-fixture") {
+		t.Fatal("diagnostics exposed the task payload")
+	}
+}
 
 type fakeBackend struct {
 	polls int
