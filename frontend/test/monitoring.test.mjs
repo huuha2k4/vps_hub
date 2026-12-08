@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { QueryClient } from '@tanstack/react-query';
 import { clearAccountQueries } from '../src/app/query-client.ts';
-import { agentVersionLabel, allowCollection, snapshotIsOld, transportLabels } from '../src/lib/monitoring.ts';
+import { agentVersionLabel, allowCollection, serverHeaderAddresses, snapshotIsOld, transportLabels } from '../src/lib/monitoring.ts';
+
+test('the VPS header shows interface IPs when no classified or saved address exists', () => {
+  const interfaces = [{ name: 'eth0', addresses: ['10.0.0.42', 'fe80::42'] }, { name: 'eth1', addresses: ['10.0.0.42'] }];
+  const expected = [['IP trên eth0', '10.0.0.42'], ['IP trên eth0', 'fe80::42']];
+  assert.deepEqual(serverHeaderAddresses({ ipAddress: null, interfaces }, null), expected);
+  assert.deepEqual(serverHeaderAddresses({ publicIpv4: null, publicIpv6: null, interfaces }, null), expected);
+  assert.deepEqual(serverHeaderAddresses({ publicIpv4: '192.0.2.42', interfaces }, null), [['Public IPv4', '192.0.2.42']]);
+  assert.deepEqual(serverHeaderAddresses(undefined, '192.0.2.10'), [['IP đã ghi nhận', '192.0.2.10']]);
+});
 
 test('only confirmed broker evidence is labelled as a connected MQTT session', () => {
   const mqtt = { connectionStatus: 'ONLINE', configuredTransport: 'MQTT', connectionSource: 'MQTT', observedTransport: 'MQTT' };

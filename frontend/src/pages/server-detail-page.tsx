@@ -42,7 +42,7 @@ import {
 } from '../services/servers';
 import type { AgentAction, EnrollmentInfo } from '../types/api';
 import { monitoringQuery } from '../services/monitoring';
-import { agentVersionLabel, allowCollection, taskActionLabel, taskErrorLabel, transportLabels } from '../lib/monitoring';
+import { agentVersionLabel, allowCollection, serverHeaderAddresses, taskActionLabel, taskErrorLabel, transportLabels } from '../lib/monitoring';
 
 type DetailTab = 'overview' | 'processes' | 'ports' | 'software' | 'agent';
 
@@ -165,12 +165,7 @@ function ServerDetail({ id }: { id: string }) {
   const server = serverQuery.data;
   const agent = agentQuery.data;
   const snapshots = snapshotsQuery.data;
-  const systemInfo = snapshots?.SYSTEM_INFO?.result;
-  const addresses = [
-    ['Public IPv4', systemInfo?.publicIpv4], ['Public IPv6', systemInfo?.publicIpv6],
-    ['Private IPv4', systemInfo?.privateIpv4], ['Private IPv6', systemInfo?.privateIpv6],
-    ['IP đã ghi nhận', systemInfo?.publicIpv4 === undefined && systemInfo?.publicIpv6 === undefined ? server.public_ip : null],
-  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+  const addresses = serverHeaderAddresses(snapshots?.SYSTEM_INFO?.result, server.public_ip);
   const metrics = snapshots?.GET_METRICS?.result;
   const processesResult = snapshots?.LIST_PROCESSES?.result;
   const portsResult = snapshots?.LIST_PORTS?.result;
@@ -213,11 +208,11 @@ function ServerDetail({ id }: { id: string }) {
           {addresses.length > 0 ? (
             <dl className="flex flex-wrap gap-2" aria-label="Địa chỉ IP của VPS">
               {addresses.map(([label, address]) => (
-                <div key={label} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-800 dark:bg-[#0d1424]">
+                <div key={`${label}-${address}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-800 dark:bg-[#0d1424]">
                   <dt className="text-slate-500 dark:text-slate-400">{label}</dt>
                   <dd className="flex min-w-0 flex-wrap items-center gap-2">
                     <code className="break-all font-semibold">{address}</code>
-                    <CopyButton key={address} value={address} label={`Sao chép ${label}`} />
+                    <CopyButton value={address} label={`Sao chép ${address}`} />
                   </dd>
                 </div>
               ))}

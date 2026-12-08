@@ -1,4 +1,21 @@
-import type { AgentAction, AgentInfo, AuditRow, AuditStatus, Connection, Snapshot } from '../types/api';
+import type { AgentAction, AgentInfo, AuditRow, AuditStatus, Connection, Snapshot, SystemInfoResult } from '../types/api';
+
+export function serverHeaderAddresses(info: SystemInfoResult | undefined, savedIp: string | null): [string, string][] {
+  const addresses = [
+    ['Public IPv4', info?.publicIpv4], ['Public IPv6', info?.publicIpv6],
+    ['Private IPv4', info?.privateIpv4], ['Private IPv6', info?.privateIpv6],
+    ['IP đã ghi nhận', info?.publicIpv4 === undefined && info?.publicIpv6 === undefined ? info?.ipAddress || savedIp : null],
+  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+  if (addresses.length) return addresses;
+
+  const interfacesByAddress = new Map<string, string>();
+  for (const iface of info?.interfaces ?? []) {
+    for (const address of iface.addresses) {
+      if (!interfacesByAddress.has(address)) interfacesByAddress.set(address, iface.name);
+    }
+  }
+  return [...interfacesByAddress].map(([address, name]) => [`IP trên ${name}`, address]);
+}
 
 export function allowCollection(connection: Connection) {
   return connection.canRefresh === true && ['ONLINE', 'UNKNOWN'].includes(connection.connectionStatus);
