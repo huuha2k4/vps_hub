@@ -4,9 +4,11 @@ Agent 0.2.1 tiếp tục dùng file danh tính HTTPS hiện tại. Khi start, Ag
 
 Khi nâng cấp từ 0.2.1 lên 0.3.0, Agent giữ nguyên danh tính HTTPS, Agent ID, config systemd và lịch sử task. Agent 0.2.1 chỉ giữ mật khẩu MQTT trong bộ nhớ, nên lần khởi động đầu sau nâng cấp sẽ cấp lại mật khẩu cho cùng danh tính MQTT. Agent 0.3.0 lưu credential mới trong `/var/lib/vpshub-agent/mqtt.json` với mode `0600`, dùng lại sau restart và xin cấp lại khi reconnect thất bại. Không chép file này vào log hoặc artifact.
 
+Phase 3.1 dùng Agent v0.4.0. Nâng cấp tại chỗ bằng installer giữ Agent ID, Server ID, identity và credential MQTT đang lưu. File Manager mặc định chưa có workspace. Quản trị viên cấp quyền trên VPS sau khi nâng cấp theo [hướng dẫn quyền Linux](FILE_MANAGER_SECURITY.md). Agent v0.3.x tiếp tục chạy monitoring.
+
 ## Phát hành có chữ ký
 
-Build từ `agent/` bằng `VERSION=0.3.0 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte.
+Build ứng viên Phase 3.1 từ `agent/` bằng `VERSION=0.4.0 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte. Chuẩn bị release ở trạng thái Draft sau khi kiểm thử đạt và giữ cơ chế phát hiện bản phát hành GitHub hiện hành.
 
 Trên máy Windows giữ khóa VPSHub, chạy từ thư mục gốc repository:
 
@@ -46,3 +48,10 @@ sudo sh ./uninstall.sh
 ```
 
 Script thu hồi Agent trên Backend rồi dừng và gỡ unit cùng các file VPSHub đã biết. Nếu Backend gián đoạn trước khi xác nhận revoke, script giữ file để thử lại. Có thể thu hồi từ giao diện trước. Agent ID và lịch sử task vẫn tồn tại ở Backend. Thư mục có file ngoài VPSHub được giữ lại. Tài khoản hệ thống riêng được giữ để quản trị UID sau khi gỡ.
+
+## Kiểm thử Phase 3.1 trên AWS khi được phê duyệt
+
+1. Dùng VPS Ubuntu 24.04 thử riêng và backend thử đã bật File Manager. Lưu Agent ID, Server ID, phiên bản hiện tại và phương án khôi phục binary. Xác minh ứng viên bằng checksum và chữ ký Ed25519 trước khi nâng cấp.
+2. Nâng cấp tại chỗ rồi xác nhận service chạy với user `vpshub-agent`, đúng Agent ID và Server ID, monitoring tiếp tục hoạt động. Kiểm tra trạng thái MQTT và fallback từ backend thử.
+3. Thêm một workspace mới dành cho fixture. Thử `READ_ONLY` trước, sau đó cấp `READ_WRITE` và drop-in systemd để xác minh tạo tên mới, lỗi trùng và UID/GID kết quả.
+4. Tạo fixture văn bản UTF-8, tệp >256 KiB, tệp nhị phân, symlink và thư mục nhiều mục. Kiểm tra preview, phân trang, báo lỗi và thu hồi alias. Xóa fixture qua quản trị Linux sau khi thử xong.

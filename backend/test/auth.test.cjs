@@ -16,6 +16,7 @@ const { JwtService } = require('@nestjs/jwt');
 const { checkMqtt } = require('./mqtt-fixture.cjs');
 const { checkCloudMqtt } = require('./mqtt-cloud-single-owner.cjs');
 const { checkPagination } = require('./pagination-fixture.cjs');
+const { fileManagerFixture } = require('./file-manager-fixture.cjs');
 
 const origin = 'http://localhost:5175';
 const cloudKeys = ['REDIS_REST_URL', 'REDIS_REST_TOKEN', 'MQTT_BROKER_URL', 'MQTT_API_BASE_URL', 'MQTT_API_KEY', 'MQTT_API_SECRET'];
@@ -113,6 +114,10 @@ test('Cloud Serverless falls back to real Upstash for Agent enrollment, lease an
     for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
 });
+
+test('File Manager isolates ownership, leases and short-lived results using PostgreSQL and Redis', {
+  skip: process.env.VPSHUB_FILE_E2E !== '1', timeout: 160_000,
+}, () => fileManagerFixture({ createApplication, call, listen, Database, identity, password }));
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');

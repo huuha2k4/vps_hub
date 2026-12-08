@@ -7,12 +7,14 @@ import { VpsHubLogo } from '../components/vpshub-logo';
 import { useRestoreSession } from '../features/auth/use-restore-session';
 import { getApiErrorMessage, loginSession } from '../services/api';
 import { clearAccountQueries } from '../app/query-client';
+import { isFileManagerPath } from '../routes/file-manager-path';
 
 const REMEMBER_KEY = 'vpshub-remember-identifier';
 
 type LocationState = {
   registered?: boolean;
   identifier?: string;
+  returnTo?: string;
 } | null;
 
 export function LoginPage() {
@@ -21,6 +23,7 @@ export function LoginPage() {
   const queryClient = useQueryClient();
   const session = useRestoreSession();
   const state = (location.state as LocationState) ?? null;
+  const destination = isFileManagerPath(state?.returnTo) ? state.returnTo : '/dashboard';
 
   const savedIdentifier = typeof window !== 'undefined' ? window.localStorage.getItem(REMEMBER_KEY) ?? '' : '';
   const [identifier, setIdentifier] = useState(state?.identifier ?? savedIdentifier);
@@ -39,12 +42,12 @@ export function LoginPage() {
       }
       clearAccountQueries(queryClient);
       queryClient.setQueryData(['auth', 'session'], data.user);
-      navigate('/dashboard', { replace: true });
+      navigate(destination, { replace: true });
     },
   });
 
   if (session.data) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={destination} replace />;
   }
 
   const handleSubmit = (event: FormEvent) => {

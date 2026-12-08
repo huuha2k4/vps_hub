@@ -8,6 +8,7 @@ import (
 
 	"vpshub/agent/internal/client"
 	"vpshub/agent/internal/collector"
+	"vpshub/agent/internal/files"
 )
 
 type Handler func(context.Context) (any, error)
@@ -38,6 +39,30 @@ func New(version string) Executor {
 
 func (e Executor) Execute(parent context.Context, task client.Task) client.Result {
 	result := client.Result{LeaseToken: task.LeaseToken, Status: "FAILED"}
+	if files.IsAction(task.Action) {
+		result.FileTask = true
+		if task.TimeoutSeconds < 1 || task.TimeoutSeconds > 60 {
+			result.ErrorCode = "INVALID_PAYLOAD"
+			return result
+		}
+		ctx, cancel := context.WithTimeout(parent, min(15*time.Second, time.Duration(task.TimeoutSeconds)*time.Second))
+		defer cancel()
+		data, code := files.Execute(ctx, task.Action, task.Payload)
+		if code != "" {
+			result.ErrorCode = code
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				result.Status, result.ErrorCode = "TIMEOUT", "TASK_TIMEOUT"
+			}
+			return result
+		}
+		encoded, err := json.Marshal(data)
+		if err != nil || len(encoded) > 1600*1024 {
+			result.ErrorCode = "RESULT_TOO_LARGE"
+			return result
+		}
+		result.Status, result.Result = "SUCCESS", json.RawMessage(encoded)
+		return result
+	}
 	spec, ok := e[task.Action]
 	if !ok {
 		result.ErrorCode = "UNSUPPORTED_ACTION"

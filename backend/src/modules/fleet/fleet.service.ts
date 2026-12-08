@@ -12,6 +12,8 @@ import { AgentState, type AgentIdentity, type ConnectionStatus } from './agent-s
 import { MqttBroker } from './mqtt-broker';
 import { AgentRelease } from './agent-release';
 import { compareVersions } from '../../common/utils/agent-version';
+import { FileCache } from './file-cache';
+import { checkedFileInput, checkedFileResult, fileAction, fileActions, supportsFiles, type FileRequestDto, type FileResultDto } from './file-contracts';
 
 type Tx = Prisma.TransactionClient;
 const agentFields = { id: true, server_id: true, version: true, status: true,
@@ -21,6 +23,8 @@ export const inactiveAgent = () => apiError(401, 'INVALID_AGENT_CREDENTIAL', 'Th
 const invalidToken = () => apiError(401, 'INVALID_REGISTRATION_TOKEN', 'Mã đăng ký hết hạn hoặc không hợp lệ.');
 const invalidLease = () => apiError(409, 'INVALID_TASK_LEASE', 'Lượt thực thi đã hết hạn hoặc không hợp lệ.');
 const openTasks = ['PENDING', 'RUNNING'];
+const allActions = [...actions, ...fileActions];
+const writeActions = ['DIRECTORY_CREATE', 'FILE_CREATE'];
 const heartbeatSeconds = 300;
 const queueLifetimeMs = 10 * 60_000;
 const heartbeatFreshMs = 900_000;
@@ -48,10 +52,12 @@ function publicServer(server: servers, presence?: { status: ConnectionStatus; se
 
 function publicTask(task: agent_tasks) {
   const { lease_token: _secret, ...fields } = task;
-  const queueExpiresAt = supportedAction(task.action) ? new Date(task.created_at.getTime() + queueLifetimeMs) : null;
+  const queueExpiresAt = allActions.some(action => action === task.action) ? new Date(task.created_at.getTime() + queueLifetimeMs) : null;
   const expired = task.status === 'PENDING' && queueExpiresAt && queueExpiresAt.getTime() <= Date.now();
-  return { ...fields, queueExpiresAt, ...(expired ? { status: 'TIMEOUT', error_message: 'TASK_QUEUE_EXPIRED',
-    completed_at: queueExpiresAt } : {}) };
+  const leaseExpired = fileAction(task.action) && task.status === 'RUNNING' && task.lease_expires_at && task.lease_expires_at.getTime() <= Date.now();
+  return { ...fields, queueExpiresAt, ...(expired || leaseExpired ? { status: 'TIMEOUT', error_message: expired ? 'TASK_QUEUE_EXPIRED'
+    : writeActions.includes(task.action) ? 'FILE_WRITE_OUTCOME_UNKNOWN' : 'TASK_TIMEOUT',
+    completed_at: expired ? queueExpiresAt : task.lease_expires_at } : {}) };
 }
 
 function pageResult<T>(items: T[], query: PageDto, total: number) {
@@ -64,7 +70,7 @@ export class FleetService {
   private readonly tasksTable: Prisma.Sql;
 
   constructor(private readonly db: Database, @Inject(ENV) private readonly env: Env, private readonly state: AgentState,
-    private readonly mqtt: MqttBroker, private readonly release: AgentRelease) {
+    private readonly mqtt: MqttBroker, private readonly release: AgentRelease, private readonly files: FileCache) {
     this.serversTable = Prisma.raw(`"${env.databaseSchema}"."servers"`);
     this.tasksTable = Prisma.raw(`"${env.databaseSchema}"."agent_tasks"`);
   }
@@ -255,6 +261,7 @@ export class FleetService {
     const { token_hash, ...fields } = agent;
     const [connection, release] = await Promise.all([this.detailConnection(server, agent), this.release.metadata()]);
     return { ...fields, ...connection, last_seen_at: connection.lastContactAt, architecture: server.architecture,
+      fileManagerSupported: supportsFiles(agent.version), fileManagerAvailable: Boolean(this.env.redisUrl && this.env.redisToken),
       ...this.release.status(agent.version, release) };
   }
 
@@ -322,9 +329,78 @@ export class FleetService {
     return task;
   }
 
+  async enqueueFile(userId: string, id: string, request: FileRequestDto) {
+    const input = checkedFileInput(request);
+    const server = await this.owned(this.db, userId, id);
+    const active = await this.db.agents.findFirst({ where: { server_id: id, status: 'ACTIVE', revoked_at: null }, select: agentPresenceFields });
+    if (!active || server.status === 'DISABLED') throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
+    if (!supportsFiles(active.version)) throw apiError(409, 'FILE_AGENT_UPGRADE_REQUIRED', 'File Manager yêu cầu Agent 0.4.0 trở lên.');
+    if ((await this.detailConnection(server, active)).connectionStatus === 'OFFLINE') throw apiError(409, 'AGENT_OFFLINE', 'Agent đang ngoại tuyến.');
+
+    const { task, created } = await this.db.$transaction(async tx => {
+      const locked = await this.lock(tx, id, userId);
+      const agent = await tx.agents.findFirst({ where: { id: active.id, server_id: id, status: 'ACTIVE', revoked_at: null }, select: { id: true, version: true } });
+      if (!agent || locked.status === 'DISABLED') throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
+      if (!supportsFiles(agent.version)) throw apiError(409, 'FILE_AGENT_UPGRADE_REQUIRED', 'File Manager yêu cầu Agent 0.4.0 trở lên.');
+      const idempotency_key = `file:${request.requestId}`;
+      const existing = await tx.agent_tasks.findUnique({ where: { server_id_idempotency_key: { server_id: id, idempotency_key } } });
+      if (existing) {
+        const cached = await this.files.get(existing, 'input');
+        if (existing.action !== request.action || (cached && !isDeepStrictEqual(cached, input))) {
+          throw apiError(409, 'FILE_REQUEST_CONFLICT', 'Mã yêu cầu đã được dùng cho thao tác khác.');
+        }
+        return { task: existing, created: false };
+      }
+      const now = new Date();
+      const pending = await tx.agent_tasks.count({ where: { server_id: id, agent_id: agent.id, action: { in: [...fileActions] }, OR: [
+        { status: 'PENDING', created_at: { gt: new Date(now.getTime() - queueLifetimeMs) } },
+        { status: 'RUNNING', lease_expires_at: { gt: now } },
+      ] } });
+      if (pending >= 3) throw apiError(429, 'FILE_QUEUE_BUSY', 'Đang có thao tác tệp chờ Agent xử lý.');
+      const task = await tx.agent_tasks.create({ data: { server_id: id, requested_by: userId, agent_id: agent.id,
+        action: request.action, idempotency_key, max_attempts: 1, timeout_seconds: 15 } });
+      await this.files.put(task, 'input', input);
+      await this.audit(tx, locked, request.action, 'USER', task.id, task.id);
+      return { task, created: true };
+    }, { timeout: 8000 });
+    if (created) await Promise.all([this.state.signal(active.token_hash), this.mqtt.publish(active.id)]);
+    return publicTask(task);
+  }
+
+  async fileTask(userId: string, serverId: string, taskId: string) {
+    const server = await this.owned(this.db, userId, serverId);
+    const task = await this.db.agent_tasks.findFirst({ where: { id: taskId, server_id: serverId, requested_by: userId, action: { in: [...fileActions] } } });
+    if (!task) throw apiError(404, 'TASK_NOT_FOUND', 'Không tìm thấy thao tác tệp.');
+    if (task.status !== 'SUCCESS') return { ...publicTask(task), result: null };
+    const agent = server.status !== 'DISABLED' && task.agent_id && await this.db.agents.findFirst({
+      where: { id: task.agent_id, server_id: serverId, status: 'ACTIVE', revoked_at: null }, select: { id: true },
+    });
+    if (!agent) throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
+    const result = await this.files.get(task, 'result');
+    if (!result) throw apiError(410, 'FILE_RESULT_EXPIRED', 'Dữ liệu tạm đã hết hạn. Hãy mở lại tệp hoặc thư mục.');
+    return { ...publicTask(task), result };
+  }
+
+  async fileResult(identity: AgentIdentity, id: string, input: FileResultDto) {
+    return this.db.$transaction(async tx => {
+      const { server, agent } = await this.current(tx, identity);
+      const task = await tx.agent_tasks.findFirst({ where: { id, server_id: server.id, agent_id: agent.id } });
+      const now = new Date();
+      if (!task || !fileAction(task.action) || task.lease_token !== input.leaseToken) throw invalidLease();
+      const result = checkedFileResult(task.action, input);
+      if (task.completed_at && task.status === input.status && task.error_message === (input.errorCode ?? null)) return { ok: true };
+      if (task.status !== 'RUNNING' || !task.lease_expires_at || task.lease_expires_at <= now) throw invalidLease();
+      if (result) await this.files.put(task, 'result', result);
+      await tx.agent_tasks.update({ where: { id }, data: { status: input.status, completed_at: now,
+        lease_expires_at: null, error_message: input.errorCode ?? null } });
+      await this.audit(tx, server, `${task.action}_FINISHED`, 'AGENT', id, id, result ? 'SUCCESS' : 'FAILED');
+      return { ok: true };
+    }, { timeout: 8000 });
+  }
+
   private async expirePending(tx: Tx, serverId: string, agentId: string, now: Date) {
     await tx.agent_tasks.updateMany({ where: { server_id: serverId, agent_id: agentId, status: 'PENDING',
-      action: { in: [...actions] }, created_at: { lte: new Date(now.getTime() - queueLifetimeMs) } },
+      action: { in: allActions }, created_at: { lte: new Date(now.getTime() - queueLifetimeMs) } },
       data: { status: 'TIMEOUT', error_message: 'TASK_QUEUE_EXPIRED', completed_at: now } });
   }
 
@@ -344,7 +420,7 @@ export class FleetService {
 
   async tasks(userId: string, id: string, query: TaskPageDto) {
     await this.owned(this.db, userId, id);
-    const stalePending = { status: 'PENDING', action: { in: [...actions] },
+    const stalePending = { status: 'PENDING', action: { in: allActions },
       created_at: { lte: new Date(Date.now() - queueLifetimeMs) } };
     const where: Prisma.agent_tasksWhereInput = { server_id: id, action: query.action,
       ...(query.status === 'TIMEOUT' ? { OR: [{ status: 'TIMEOUT' }, stalePending] }
@@ -518,28 +594,38 @@ export class FleetService {
       await this.expirePending(tx, server.id, agent.id, now);
       const expired = await tx.agent_tasks.findMany({ where: { ...scope, status: 'RUNNING', lease_expires_at: { lte: now } },
         select: { id: true, action: true, attempt_count: true, max_attempts: true, created_at: true } });
-      const exhausted = expired.filter((row) => !supportedAction(row.action) || row.attempt_count >= row.max_attempts || row.created_at <= cutoff);
-      if (exhausted.length) await tx.agent_tasks.updateMany({
-        where: { id: { in: exhausted.map(({ id }) => id) } },
-        data: { status: 'TIMEOUT', completed_at: now, error_message: 'TASK_TIMEOUT', lease_token: null, lease_expires_at: null },
-      });
+      const exhausted = expired.filter((row) => fileAction(row.action) || !supportedAction(row.action) || row.attempt_count >= row.max_attempts || row.created_at <= cutoff);
+      for (const error_message of ['TASK_TIMEOUT', 'FILE_WRITE_OUTCOME_UNKNOWN']) {
+        const ids = exhausted.filter(row => writeActions.includes(row.action) === (error_message === 'FILE_WRITE_OUTCOME_UNKNOWN')).map(row => row.id);
+        if (ids.length) await tx.agent_tasks.updateMany({ where: { id: { in: ids } },
+          data: { status: 'TIMEOUT', completed_at: now, error_message, lease_token: null, lease_expires_at: null } });
+      }
       const running = await tx.agent_tasks.findFirst({ where: { ...scope, status: 'RUNNING', lease_expires_at: { gt: now } },
         select: { id: true } });
       if (running) return { task: null, pollIntervalSeconds: 5, busy: true };
       const next = await tx.agent_tasks.findFirst({ where: {
-        ...scope, action: { in: [...actions] },
+        ...scope, action: { in: supportsFiles(version ?? agent.version) ? allActions : [...actions] },
         OR: [{ status: 'PENDING' }, { status: 'RUNNING', lease_expires_at: { lte: now } }],
       }, orderBy: [{ priority: 'desc' }, { created_at: 'asc' }, { id: 'asc' }] });
       if (!next) return { task: null, pollIntervalSeconds: agent.poll_interval, busy: false };
+      let payload = next.payload;
+      if (fileAction(next.action)) {
+        const cached = await this.files.get(next, 'input').catch(() => null);
+        if (!cached) {
+          await tx.agent_tasks.update({ where: { id: next.id }, data: { status: 'FAILED', completed_at: now, error_message: 'FILE_INPUT_UNAVAILABLE' } });
+          return { task: null, pollIntervalSeconds: 5, busy: true };
+        }
+        payload = cached as Prisma.JsonObject;
+      }
       if (!syncIdle && (!version || version === agent.version)) await this.touch(tx, server, agent, now);
       const leaseToken = randomUUID();
       const deadline = new Date(now.getTime() + (next.timeout_seconds + 30) * 1000);
       await tx.agent_tasks.update({ where: { id: next.id }, data: {
         status: 'RUNNING', lease_token: leaseToken, lease_expires_at: deadline, started_at: now, attempt_count: { increment: 1 },
       } });
-      return { task: { id: next.id, action: next.action, payload: next.payload, timeoutSeconds: next.timeout_seconds,
+      return { task: { id: next.id, action: next.action, payload, timeoutSeconds: next.timeout_seconds,
         leaseToken, leaseExpiresAt: deadline }, pollIntervalSeconds: 5, busy: true };
-    });
+    }, { timeout: 8000 });
   }
 
   async result(identity: AgentIdentity, id: string, input: AgentResultDto) {

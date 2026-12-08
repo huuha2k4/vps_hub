@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   Cpu,
   Edit3,
+  FolderOpen,
   HardDrive,
   KeyRound,
   Loader2,
@@ -36,17 +37,17 @@ import { Link, useParams } from 'react-router-dom';
 import { EditServerModal } from '../components/edit-server-modal';
 import { EmptyState } from '../components/empty-state';
 import { EnrollmentModal } from '../components/enrollment-modal';
+import { FileManagerPanel } from '../components/file-manager-panel';
 import { AgentInstructionDialog, CopyButton, ReleaseNotesLink, type AgentInstruction } from '../components/agent-version';
 import { ServerStatusBadge, TaskStatusBadge } from '../components/server-status-badge';
 import { ServerNetwork, ServerSystemInfo } from '../components/server-system-info';
 import { SnapshotTime } from '../components/snapshot-time';
 import { useTaskRunner } from '../features/servers/use-task-runner';
+import { serverAgentQuery, serverDetailsQuery } from '../features/servers/server-queries';
 import { calcPercent, formatBps, formatBytes, formatDateTime, formatUptime } from '../lib/format';
 import { getApiErrorMessage } from '../services/api';
 import {
   disableServer,
-  getServer,
-  getServerAgent,
   getServerSnapshots,
   listServerTasks,
   renewRegistrationToken,
@@ -55,14 +56,16 @@ import {
 import type { AgentAction, EnrollmentInfo } from '../types/api';
 import { monitoringQuery } from '../services/monitoring';
 import { agentVersionLabel, allowCollection, serverHeaderAddresses, taskActionLabel, taskErrorLabel, transportLabels } from '../lib/monitoring';
+import { fileManagerPath } from '../routes/file-manager-path';
 
-type DetailTab = 'overview' | 'processes' | 'ports' | 'software' | 'agent';
+type DetailTab = 'overview' | 'processes' | 'ports' | 'software' | 'files' | 'agent';
 
 const TABS: { id: DetailTab; label: string; icon: typeof Server }[] = [
   { id: 'overview', label: 'Tổng quan', icon: Cpu },
   { id: 'processes', label: 'Tiến trình', icon: Activity },
   { id: 'ports', label: 'Cổng mạng', icon: Network },
   { id: 'software', label: 'Phần mềm', icon: Boxes },
+  { id: 'files', label: 'Tệp & Thư mục', icon: FolderOpen },
   { id: 'agent', label: 'Agent', icon: Terminal },
 ];
 
@@ -83,8 +86,8 @@ function ServerDetail({ id }: { id: string }) {
 
   const [instructions, setInstructions] = useState<AgentInstruction | null>(null);
 
-  const serverQuery = useQuery({ ...monitoringQuery, queryKey: ['server', id], queryFn: () => getServer(id), enabled: Boolean(id) });
-  const agentQuery = useQuery({ ...monitoringQuery, queryKey: ['server-agent', id], queryFn: () => getServerAgent(id), enabled: Boolean(id) });
+  const serverQuery = useQuery(serverDetailsQuery(id));
+  const agentQuery = useQuery(serverAgentQuery(id));
   const snapshotsQuery = useQuery({
     ...monitoringQuery, queryKey: ['server-snapshots', id],
     queryFn: ({ signal }) => getServerSnapshots(id, signal), enabled: Boolean(id),
@@ -389,8 +392,8 @@ function ServerDetail({ id }: { id: string }) {
       </div>
 
       <div id="vps-tab-panel" role="tabpanel" aria-labelledby={`vps-tab-${activeTab}`} className="min-w-0 space-y-4">
-      {activeTab !== 'agent' && snapshotsQuery.isPending && <p role="status" className="text-sm text-slate-500 dark:text-slate-400">Đang tải dữ liệu đã lưu…</p>}
-      {activeTab !== 'agent' && snapshotsQuery.isError && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
+      {activeTab !== 'agent' && activeTab !== 'files' && snapshotsQuery.isPending && <p role="status" className="text-sm text-slate-500 dark:text-slate-400">Đang tải dữ liệu đã lưu…</p>}
+      {activeTab !== 'agent' && activeTab !== 'files' && snapshotsQuery.isError && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
         {getApiErrorMessage(snapshotsQuery.error, 'Không thể tải dữ liệu đã lưu.')}
         <button type="button" onClick={() => void snapshotsQuery.refetch()} className="font-medium underline">Thử tải lại</button>
       </div>}
@@ -656,7 +659,14 @@ function ServerDetail({ id }: { id: string }) {
         </div>
       )}
 
-      {/* Tab 5: Agent & Tasks */}
+      {activeTab === 'files' && (
+        <div className="space-y-3">
+          <div className="flex justify-end">
+            <Link to={fileManagerPath(id)} className="text-sm font-medium text-blue-600 hover:underline dark:text-blue-400">Mở trang Quản lý tệp</Link>
+          </div>
+          <FileManagerPanel server={server} agentQuery={agentQuery} />
+        </div>
+      )}
       {activeTab === 'agent' && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">

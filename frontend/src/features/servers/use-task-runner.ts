@@ -6,14 +6,15 @@ import type { AgentAction, AgentTask } from '../../types/api';
 const delays = [2000, 3000, 5000, 8000, 12000, 15000, 30000];
 const maxWait = 300_000;
 const terminal = (task: AgentTask) => task.status !== 'PENDING' && task.status !== 'RUNNING';
-type Run = { controller: AbortController; deadline: number; step: number; task?: AgentTask; polling: boolean };
+type MonitoringTask = AgentTask<AgentAction>;
+type Run = { controller: AbortController; deadline: number; step: number; task?: MonitoringTask; polling: boolean };
 
 export function useTaskRunner({ serverId, onFinish, onRequestError }: {
   serverId: string;
-  onFinish: (task: AgentTask) => void;
+  onFinish: (task: MonitoringTask) => void;
   onRequestError?: (error: unknown) => void;
 }) {
-  const [task, setTask] = useState<AgentTask | null>(null);
+  const [task, setTask] = useState<MonitoringTask | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<'idle' | 'requesting' | 'tracking' | 'stopped' | 'expired'>('idle');
   const active = useRef<Run | null>(null);
@@ -35,7 +36,7 @@ export function useTaskRunner({ serverId, onFinish, onRequestError }: {
     };
   }, [serverId]);
 
-  function finish(run: Run, updated: AgentTask) {
+  function finish(run: Run, updated: MonitoringTask) {
     run.task = updated;
     setTask(updated);
     if (terminal(updated)) {

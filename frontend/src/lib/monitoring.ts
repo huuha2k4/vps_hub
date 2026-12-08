@@ -1,4 +1,4 @@
-import type { AgentAction, AgentInfo, AuditRow, AuditStatus, Connection, Snapshot, SystemInfoResult } from '../types/api';
+import type { AgentAction, AgentInfo, AuditRow, AuditStatus, Connection, FileAction, Snapshot, SystemInfoResult } from '../types/api';
 
 export function serverHeaderAddresses(info: SystemInfoResult | undefined, savedIp: string | null): [string, string][] {
   const addresses = [
@@ -45,12 +45,14 @@ export function snapshotIsOld(snapshot: Pick<Snapshot<unknown>, 'stale' | 'colle
   return snapshot.stale || Boolean(snapshot.collectedAt && now - Date.parse(snapshot.collectedAt) >= snapshot.staleAfterSeconds * 1000);
 }
 
-const taskLabels: Record<AgentAction, string> = {
+const taskLabels: Record<AgentAction | FileAction, string> = {
   SYSTEM_INFO: 'Thu thập thông tin hệ thống', GET_METRICS: 'Thu thập tài nguyên',
   LIST_PROCESSES: 'Thu thập tiến trình', LIST_PORTS: 'Quét cổng mạng', DETECT_SOFTWARE: 'Kiểm tra phần mềm',
+  FILE_ROOTS: 'Lấy danh sách workspace', FILE_LIST: 'Duyệt thư mục', FILE_STAT: 'Xem thuộc tính tệp',
+  FILE_READ: 'Xem nội dung tệp', DIRECTORY_CREATE: 'Tạo thư mục', FILE_CREATE: 'Tạo tệp',
 };
 
-export const taskActionLabel = (action: AgentAction) => taskLabels[action] ?? action;
+export const taskActionLabel = (action: AgentAction | FileAction) => taskLabels[action] ?? action;
 
 const taskErrors: Record<string, string> = {
   TASK_QUEUE_EXPIRED: 'Tác vụ hết hạn trong hàng đợi.', TASK_TIMEOUT: 'Agent không hoàn tất tác vụ đúng hạn.',
@@ -67,6 +69,11 @@ export const auditActions: Record<string, string> = {
   SERVER_CREATED: 'Thêm VPS', SERVER_UPDATED: 'Cập nhật VPS', SERVER_DISABLED: 'Vô hiệu hóa VPS',
   AGENT_REGISTRATION_TOKEN_CREATED: 'Cấp mã đăng ký Agent', AGENT_REGISTERED: 'Đăng ký Agent',
   AGENT_REVOKED: 'Thu hồi Agent', AGENT_TASK_QUEUED: 'Xếp hàng tác vụ', AGENT_TASK_FINISHED: 'Hoàn tất tác vụ',
+  FILE_ROOTS: taskLabels.FILE_ROOTS, FILE_LIST: taskLabels.FILE_LIST, FILE_STAT: taskLabels.FILE_STAT,
+  FILE_READ: taskLabels.FILE_READ, DIRECTORY_CREATE: taskLabels.DIRECTORY_CREATE, FILE_CREATE: taskLabels.FILE_CREATE,
+  FILE_ROOTS_FINISHED: 'Đã xử lý danh sách workspace', FILE_LIST_FINISHED: 'Đã xử lý duyệt thư mục',
+  FILE_STAT_FINISHED: 'Đã xử lý thuộc tính tệp', FILE_READ_FINISHED: 'Đã xử lý xem tệp',
+  DIRECTORY_CREATE_FINISHED: 'Đã xử lý tạo thư mục', FILE_CREATE_FINISHED: 'Đã xử lý tạo tệp',
 };
 
 export const auditActionLabel = (action: string) => auditActions[action] ?? action;

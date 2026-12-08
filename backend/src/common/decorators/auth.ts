@@ -12,7 +12,7 @@ export const RATE_LIMIT = Symbol('RATE_LIMIT');
 export const Public = () => SetMetadata(PUBLIC, true);
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES, roles);
 export const CookieMutation = () => SetMetadata(COOKIE_MUTATION, true);
-export const RateLimit = (policy: 'register' | 'login' | 'refresh' | 'logout' | 'password' | 'agent-register') =>
+export const RateLimit = (policy: 'register' | 'login' | 'refresh' | 'logout' | 'password' | 'agent-register' | 'file-task') =>
   SetMetadata(RATE_LIMIT, policy);
 export const CurrentUser = createParamDecorator((_data: unknown, context: ExecutionContext) =>
   context.switchToHttp().getRequest<AuthRequest>().principal);

@@ -57,6 +57,7 @@ export type AgentAction =
   | 'LIST_PROCESSES'
   | 'LIST_PORTS'
   | 'DETECT_SOFTWARE';
+export type FileAction = 'FILE_ROOTS' | 'FILE_LIST' | 'FILE_STAT' | 'FILE_READ' | 'DIRECTORY_CREATE' | 'FILE_CREATE';
 export type TaskStatus =
   | 'PENDING'
   | 'RUNNING'
@@ -108,6 +109,8 @@ export type AgentInfo = Connection & AgentVersionStatus & {
   installed_at: string;
   revoked_at: string | null;
   architecture: string | null;
+  fileManagerSupported?: boolean;
+  fileManagerAvailable?: boolean;
 };
 
 export type AgentVersionStatus = {
@@ -244,12 +247,12 @@ export type ServerSnapshots = {
   DETECT_SOFTWARE: Snapshot<DetectSoftwareResult> | null;
 };
 
-export type AgentTask = {
+export type AgentTask<Action extends AgentAction | FileAction = AgentAction | FileAction> = {
   id: string;
   server_id: string;
   agent_id: string | null;
   requested_by: string;
-  action: AgentAction;
+  action: Action;
   payload: Record<string, unknown>;
   result: Record<string, unknown> | null;
   status: TaskStatus;

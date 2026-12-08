@@ -45,7 +45,13 @@ export async function createApplication(runtime: 'standalone' | 'vercel') {
     response.setHeader('Cache-Control', 'no-store');
     next();
   });
-  app.use(express.json({ limit: '16kb' }));
+  const normalJson = express.json({ limit: '16kb' });
+  const fileJson = express.json({ limit: '2mb', inflate: false });
+  server.use((request, response, next) => {
+    const parser = request.method === 'POST' && /^\/api\/agent\/file-tasks\/[a-f0-9-]{36}\/result\/?$/i.test(request.path)
+      ? fileJson : normalJson;
+    return parser(request, response, next);
+  });
   app.use(cookieParser());
   app.setGlobalPrefix('api');
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));

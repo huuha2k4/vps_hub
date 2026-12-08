@@ -72,6 +72,7 @@ func (err RetryError) Error() string { return ErrUnavailable.Error() }
 func (err RetryError) Unwrap() error { return ErrUnavailable }
 
 type Result struct {
+	FileTask   bool   `json:"-"`
 	LeaseToken string `json:"leaseToken"`
 	Status     string `json:"status"`
 	Result     any    `json:"result,omitempty"`
@@ -136,6 +137,9 @@ func (c *Client) Submit(ctx context.Context, credential, id string, result Resul
 	if !taskID.MatchString(id) {
 		return ErrRejected
 	}
+	if result.FileTask {
+		return c.post(ctx, "/file-tasks/"+id+"/result", credential, result, nil)
+	}
 	return c.post(ctx, "/tasks/"+id+"/result", credential, result, nil)
 }
 
@@ -162,7 +166,11 @@ func (c *Client) post(ctx context.Context, path, credential string, payload any,
 	var body io.Reader
 	if payload != nil {
 		data, err := json.Marshal(payload)
-		if err != nil || len(data) > 15*1024 {
+		limit := 15 * 1024
+		if strings.HasPrefix(path, "/file-tasks/") {
+			limit = 2 * 1024 * 1024
+		}
+		if err != nil || len(data) > limit {
 			return ErrRejected
 		}
 		body = bytes.NewReader(data)

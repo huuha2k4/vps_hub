@@ -1,10 +1,12 @@
 import { Loader2 } from 'lucide-react';
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { VpsHubMark } from '../components/vpshub-logo';
 import { useRestoreSession } from '../features/auth/use-restore-session';
+import { isFileManagerPath } from './file-manager-path';
 
 export function ProtectedRoute() {
   const session = useRestoreSession();
+  const { pathname } = useLocation();
 
   if (session.isPending) {
     return (
@@ -19,7 +21,7 @@ export function ProtectedRoute() {
   }
 
   if (!session.data) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" state={isFileManagerPath(pathname) ? { returnTo: pathname } : undefined} replace />;
   }
 
   return <Outlet />;

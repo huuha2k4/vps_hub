@@ -4,6 +4,7 @@ import {
   ChevronsUpDown,
   Cpu,
   FolderGit2,
+  FolderTree,
   GitBranch,
   Globe,
   LayoutDashboard,
@@ -41,6 +42,7 @@ export const SIDEBAR_GROUPS: NavGroup[] = [
     items: [
       { to: '/dashboard', label: 'Trang chủ', icon: LayoutDashboard },
       { to: '/servers', label: 'Máy chủ', icon: Server },
+      { to: '/files', label: 'Quản lý tệp', icon: FolderTree },
       { to: '/activity', label: 'Nhật ký hoạt động', icon: Activity },
     ],
   },

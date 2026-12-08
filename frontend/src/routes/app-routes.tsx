@@ -1,4 +1,5 @@
 import { Boxes, FolderGit2, GitBranch, Globe, LayoutTemplate, Network, ShieldCheck } from 'lucide-react';
+import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from '../layouts/app-layout';
 import { AuthLayout } from '../layouts/auth-layout';
@@ -15,6 +16,8 @@ import { ServersPage } from '../pages/servers-page';
 import { SettingsPage } from '../pages/settings-page';
 import { ProtectedRoute } from './protected-route';
 
+const FileManagerPage = lazy(() => import('../pages/file-manager-page'));
+
 export function AppRoutes() {
   return (
     <Routes>
@@ -29,6 +32,9 @@ export function AppRoutes() {
           <Route path="dashboard" element={<DashboardPage />} />
           <Route path="servers" element={<ServersPage />} />
           <Route path="servers/:id" element={<ServerDetailPage />} />
+          <Route path="files/:serverId?" element={
+            <Suspense fallback={<p role="status" className="text-sm text-slate-500 dark:text-slate-400">Đang mở Quản lý tệp…</p>}><FileManagerPage /></Suspense>
+          } />
           <Route path="activity" element={<ActivityPage />} />
           <Route
             path="projects"

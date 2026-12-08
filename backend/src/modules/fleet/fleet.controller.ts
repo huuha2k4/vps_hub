@@ -12,6 +12,7 @@ import { AgentState } from './agent-state';
 import { AgentTransport } from './agent-transport';
 import { hashToken } from '../../common/utils/credentials';
 import { RedisUnavailable } from '../../common/utils/redis-rest';
+import { FileRequestDto, FileResultDto } from './file-contracts';
 
 type AgentRequest = AuthRequest & { agentHash: string };
 
@@ -49,6 +50,18 @@ export class ServersController {
   @Get()
   list(@CurrentUser() user: Principal, @Query() query: PageDto) {
     return this.fleet.list(user.id, query);
+  }
+
+  @Post(':id/files/tasks')
+  @HttpCode(202)
+  @RateLimit('file-task')
+  enqueueFile(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string, @Body() input: FileRequestDto) {
+    return this.fleet.enqueueFile(user.id, serverId, input);
+  }
+
+  @Get(':id/files/tasks/:taskId')
+  fileTask(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string, @Param('taskId', ParseUUIDPipe) taskId: string) {
+    return this.fleet.fileTask(user.id, serverId, taskId);
   }
 
   @Get(':id')
@@ -189,6 +202,14 @@ export class AgentController {
   } } })
   async result(@Req() request: AgentRequest, @Param('id', ParseUUIDPipe) id: string, @Body() input: AgentResultDto) {
     return this.fleet.result(await this.fleet.authenticateHash(request.agentHash), id, input);
+  }
+
+  @Post('file-tasks/:id/result')
+  @HttpCode(200)
+  @UseGuards(AgentGuard)
+  @ApiBearerAuth('agent')
+  async fileResult(@Req() request: AgentRequest, @Param('id', ParseUUIDPipe) id: string, @Body() input: FileResultDto) {
+    return this.fleet.fileResult(await this.fleet.authenticateHash(request.agentHash), id, input);
   }
 
   @Post('revoke')

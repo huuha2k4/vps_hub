@@ -37,8 +37,8 @@ export async function createServer(input: ServerCreateInput) {
   return data.data;
 }
 
-export async function getServer(id: string) {
-  const { data } = await api.get<ApiSuccess<ServerItem>>(`/servers/${id}`);
+export async function getServer(id: string, signal?: AbortSignal) {
+  const { data } = await api.get<ApiSuccess<ServerItem>>(`/servers/${id}`, { signal });
   return data.data;
 }
 
@@ -57,8 +57,8 @@ export async function renewRegistrationToken(id: string) {
   return data.data;
 }
 
-export async function getServerAgent(id: string) {
-  const { data } = await api.get<ApiSuccess<AgentInfo | null>>(`/servers/${id}/agent`);
+export async function getServerAgent(id: string, signal?: AbortSignal) {
+  const { data } = await api.get<ApiSuccess<AgentInfo | null>>(`/servers/${id}/agent`, { signal });
   return data.data;
 }
 
@@ -73,7 +73,7 @@ export async function getServerMetrics(id: string, signal?: AbortSignal) {
 }
 
 export async function refreshServerAction(id: string, action: AgentAction, signal?: AbortSignal) {
-  const { data } = await api.post<ApiSuccess<AgentTask>>(`/servers/${id}/refresh`, { action }, { signal });
+  const { data } = await api.post<ApiSuccess<AgentTask<AgentAction>>>(`/servers/${id}/refresh`, { action }, { signal });
   return data.data;
 }
 
@@ -85,7 +85,7 @@ export async function listServerTasks(id: string, page = 1, limit = 20) {
 }
 
 export async function getServerTask(id: string, taskId: string, signal?: AbortSignal) {
-  const { data } = await api.get<ApiSuccess<AgentTask>>(`/servers/${id}/tasks/${taskId}`, { signal });
+  const { data } = await api.get<ApiSuccess<AgentTask<AgentAction>>>(`/servers/${id}/tasks/${taskId}`, { signal });
   return data.data;
 }
 

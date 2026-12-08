@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vpshub/agent/internal/client"
+	"vpshub/agent/internal/files"
 )
 
 type Backend interface {
@@ -102,6 +103,9 @@ func (p Poller) executeTask(ctx context.Context, credential string, task client.
 }
 
 func safeAction(action string) string {
+	if files.IsAction(action) {
+		return action
+	}
 	switch action {
 	case "SYSTEM_INFO", "GET_METRICS", "LIST_PROCESSES", "LIST_PORTS", "DETECT_SOFTWARE":
 		return action

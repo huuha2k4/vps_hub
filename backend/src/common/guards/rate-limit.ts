@@ -8,10 +8,11 @@ import { apiError } from '../filters/api-error';
 import { normalizeIdentity } from '../utils/credentials';
 import { RedisRest } from '../utils/redis-rest';
 
-type Policy = 'register' | 'login' | 'refresh' | 'logout' | 'password' | 'agent-register';
+type Policy = 'register' | 'login' | 'refresh' | 'logout' | 'password' | 'agent-register' | 'file-task';
 const policies = {
   register: [10, 600], login: [60, 900], refresh: [120, 60], logout: [120, 60], password: [15, 900],
   'agent-register': [30, 60],
+  'file-task': [45, 60],
 } as const;
 
 // Return the TTL for any exhausted key. Charge all keys in the same atomic operation.

@@ -132,7 +132,7 @@ async function checkMqtt({ createApplication, call, listen, db, password }) {
     volume = true;
     const runtime = ['--network', network,
       '--mount', 'type=bind,source=' + directory + ',target=/tls,readonly',
-      '--mount', 'type=bind,source=' + resolve(__dirname, '../../agent/dist') + ',target=/artifacts,readonly',
+      '--mount', 'type=bind,source=' + resolve(__dirname, process.env.VPSHUB_MQTT_BINARY_DIR ?? '../../agent/dist') + ',target=/artifacts,readonly',
       '--mount', 'type=volume,source=' + name + ',target=/state', '-e', 'SSL_CERT_FILE=/tls/ca.pem',
       '-e', 'VPSHUB_AGENT_LOG_LEVEL=debug', 'golang:1.25-bookworm', '/artifacts/vpshub-agent-linux-amd64'];
     const agent = ['--backend', 'https://host.docker.internal:' + wire.address().port, '--identity', '/state/identity.json'];
@@ -198,6 +198,15 @@ async function checkMqtt({ createApplication, call, listen, db, password }) {
     console.log('MQTT benchmark enqueue to observed completion', { n: latency.length, ms: quantiles(latency) });
     assert.equal(committed, 24);
     countInitialTasks = false;
+    if (process.env.VPSHUB_MQTT_FILE_CHECK === '1') {
+      const before = claims;
+      const queued = await asOwner(path + '/files/tasks', 'POST', { action: 'FILE_ROOTS', input: {}, requestId: randomUUID() });
+      assert.equal(queued.status, 202);
+      await completed(queued.data.id);
+      assert.deepEqual((await asOwner(path + '/files/tasks/' + queued.data.id)).data.result, { roots: [] });
+      assert.ok(claims > before);
+      assert.equal(await online(), true);
+    }
 
     const agentRow = await db().agents.findFirstOrThrow({ where: { server_id: made.server.id } });
     const wakeTopic = variables.MQTT_TOPIC_PREFIX + '/agents/' + agentRow.id + '/wake';
