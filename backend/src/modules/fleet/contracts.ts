@@ -1,14 +1,14 @@
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { Transform, Type } from 'class-transformer';
 import { IsIn, IsInt, IsObject, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 import { apiError } from '../../common/filters/api-error';
+import { validAgentVersion, versionPattern } from '../../common/utils/agent-version';
 
 export const actions = ['SYSTEM_INFO', 'GET_METRICS', 'LIST_PROCESSES', 'LIST_PORTS', 'DETECT_SOFTWARE'] as const;
 export type Action = typeof actions[number];
 export const supportedAction = (value: string): value is Action => actions.some((action) => action === value);
 export const taskTimeout = (action: Action) => action === 'DETECT_SOFTWARE' ? 35 : 15;
 export const agentTokenPattern = /^[A-Za-z0-9_-]{64}$/;
-export const versionPattern = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-zA-Z0-9.-]{1,24})?$/;
 const trim = ({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value;
 const supplied = (_object: unknown, value: unknown) => value !== undefined;
 
@@ -42,6 +42,25 @@ export class PageDto {
   limit = 20;
 }
 
+export const taskStatuses = ['PENDING', 'RUNNING', 'SUCCESS', 'FAILED', 'TIMEOUT', 'CANCELLED', 'UNKNOWN'] as const;
+export const connectionStatuses = ['ONLINE', 'OFFLINE', 'PENDING', 'DISABLED', 'UNKNOWN'] as const;
+
+export class TaskPageDto extends PageDto {
+  @ValidateIf(supplied) @IsIn(actions)
+  action?: Action;
+
+  @ValidateIf(supplied) @IsIn(taskStatuses)
+  status?: typeof taskStatuses[number];
+}
+
+export class AgentPageDto extends PageDto {
+  @ValidateIf(supplied) @Transform(trim) @IsString() @MinLength(1) @MaxLength(100)
+  search?: string;
+
+  @ValidateIf(supplied) @IsIn(connectionStatuses)
+  status?: typeof connectionStatuses[number];
+}
+
 export class RefreshServerDto {
   @IsIn(actions)
   action!: Action;
@@ -51,13 +70,18 @@ export class RegisterAgentDto {
   @IsString() @Matches(agentTokenPattern)
   registrationToken!: string;
 
-  @IsString() @Matches(versionPattern)
+  @IsString() @MaxLength(50) @Matches(versionPattern)
   version!: string;
 }
 
 export class AgentPresenceDto {
-  @ValidateIf(supplied) @IsString() @Matches(versionPattern)
+  @ValidateIf(supplied) @IsString() @MaxLength(50) @Matches(versionPattern)
   version?: string;
+}
+
+export class AgentHeartbeatDto extends AgentPresenceDto {
+  @ValidateIf(supplied) @IsIn([true])
+  startup?: true;
 }
 
 export class AgentPollDto extends AgentPresenceDto {
@@ -95,36 +119,63 @@ const object = (schema: Record<string, Validator>): Validator => (value) => {
 };
 const ip: Validator = (value) => typeof value === 'string' && isIP(value) !== 0;
 const nullable = (check: Validator): Validator => (value) => value === null || check(value);
+const optional = (check: Validator): Validator => (value) => value === undefined || check(value);
+const family = (number: number): Validator => (value) => typeof value === 'string' && isIP(value) === number;
+const instant: Validator = (value) => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) && Number.isFinite(Date.parse(value));
+const nonPublic = new BlockList();
+for (const [address, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3]] as const) nonPublic.addSubnet(address, prefix);
+for (const [address, prefix] of [['2001:db8::', 32], ['3fff::', 20], ['2001::', 23], ['2002::', 16]] as const) {
+  nonPublic.addSubnet(address, prefix, 'ipv6');
+}
+const globalV6 = new BlockList();
+globalV6.addSubnet('2000::', 3, 'ipv6');
+export const publicAddress = (value: unknown): value is string => {
+  if (typeof value !== 'string') return false;
+  const type = isIP(value);
+  return type === 4 ? !nonPublic.check(value) : type === 6 && globalV6.check(value, 'ipv6') && !nonPublic.check(value, 'ipv6');
+};
 
 const metricSchema = {
   cpuUsage: real(100), load1m: real(1e6), load5m: real(1e6), load15m: real(1e6),
   ramUsedBytes: integer(), ramTotalBytes: integer(), swapUsedBytes: integer(), swapTotalBytes: integer(),
   diskUsedBytes: integer(), diskTotalBytes: integer(), networkRxBytes: integer(), networkTxBytes: integer(),
   networkRxSpeed: integer(), networkTxSpeed: integer(), uptimeSeconds: integer(), processCount: integer(0, 2147483647),
+  collectedAt: optional(instant),
 };
 
 const resultValidators: Record<Action, Validator> = {
   SYSTEM_INFO: object({
-    hostname: string(255), osName: string(100), osVersion: string(100), kernel: string(100),
-    architecture: string(50), cpuModel: string(255), cpuCores: integer(1, 2147483647),
-    totalRamBytes: integer(), totalDiskBytes: integer(), uptimeSeconds: integer(),
+    hostname: nullable(string(255)), osName: nullable(string(100)), osVersion: nullable(string(100)), kernel: nullable(string(100)),
+    architecture: string(50), cpuModel: nullable(string(255)), cpuCores: integer(1, 2147483647),
+    totalRamBytes: nullable(integer()), totalDiskBytes: nullable(integer()), uptimeSeconds: integer(),
     ipAddress: nullable(ip), interfaces: array(32, object({ name: string(40), addresses: array(16, ip) })),
+    publicIpv4: optional(nullable(value => family(4)(value) && publicAddress(value))),
+    publicIpv6: optional(nullable(value => family(6)(value) && publicAddress(value))),
+    privateIpv4: optional(nullable(family(4))), privateIpv6: optional(nullable(family(6))),
+    swapTotalBytes: optional(nullable(integer())), timezone: optional(nullable(string(100))),
+    bootedAt: optional(nullable(instant)), agentVersion: optional((value) => typeof value === 'string' && validAgentVersion(value)),
+    detectedProvider: optional(nullable(string(100))), region: optional(nullable(string(100))),
+    collectedAt: optional(instant),
   }),
   GET_METRICS: object(metricSchema),
   LIST_PROCESSES: object({
     processes: array(128, object({ pid: integer(1), name: string(100), user: string(100),
       cpuUsage: real(1e6), ramBytes: integer(), status: string(16) })),
     truncated: (v) => typeof v === 'boolean',
+    collectedAt: optional(instant),
   }),
   LIST_PORTS: object({
     ports: array(128, object({ port: integer(1, 65535), protocol: (v) => v === 'tcp' || v === 'udp',
       address: ip, pid: nullable(integer(1)), processName: nullable(string(100)) })),
     truncated: (v) => typeof v === 'boolean',
+    collectedAt: optional(instant),
   }),
   DETECT_SOFTWARE: object({
     software: array(9, object({ name: (v) => ['nginx', 'docker', 'docker-compose', 'pm2',
       'node', 'git', 'python', 'java', 'systemd'].some((name) => name === v),
-    available: (v) => typeof v === 'boolean', version: nullable(string(160)) })),
+      available: (v) => typeof v === 'boolean', version: nullable(string(160)) })), collectedAt: optional(instant),
   }),
 };
 

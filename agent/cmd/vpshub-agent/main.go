@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 
 	"vpshub/agent/internal/client"
 	"vpshub/agent/internal/config"
@@ -19,7 +21,7 @@ import (
 	"vpshub/agent/internal/updater"
 )
 
-var version = "0.2.1"
+var version = "0.3.0"
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
@@ -64,15 +66,29 @@ func run(ctx context.Context, args []string) error {
 	case "run":
 		log := logging.New()
 		log.Info("agent started", "version", version)
-		runTask := executor.New().Execute
+		startup, cancel := context.WithTimeout(ctx, 4*time.Second)
+		startupErr := backend.Startup(startup, identity.Credential)
+		cancel()
+		if errors.Is(startupErr, client.ErrUnauthorized) {
+			return startupErr
+		}
+		runTask := executor.New(version).Execute
 		switch *preference {
 		case "auto", "mqtt":
-			settings, err := backend.MQTT(ctx, identity.Credential)
+			cache := filepath.Join(filepath.Dir(*state), "mqtt.json")
+			settings := transport.LoadMQTT(cache, identity.AgentID)
+			var err error
+			if settings.BrokerURL == "" {
+				settings, err = backend.MQTT(ctx, identity.Credential)
+				if err == nil && transport.SaveMQTT(cache, settings) != nil {
+					log.Warn("could not persist MQTT settings")
+				}
+			}
 			if errors.Is(err, client.ErrUnauthorized) {
 				return err
 			}
 			if !errors.Is(err, client.ErrRejected) {
-				return (transport.EventRunner{Backend: backend, Execute: runTask, Logger: log}).Run(ctx, identity.AgentID, identity.Credential, settings)
+				return (transport.EventRunner{Backend: backend, Execute: runTask, Logger: log, CachePath: cache}).Run(ctx, identity.AgentID, identity.Credential, settings)
 			}
 		case "redis", "postgres":
 		default:

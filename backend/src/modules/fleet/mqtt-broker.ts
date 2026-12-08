@@ -16,6 +16,7 @@ export interface WakeBroker {
 export class MqttBroker implements WakeBroker {
   private readonly logger = new Logger(MqttBroker.name);
   private lastWarning = 0;
+  private clients?: { until: number; data: ReturnType<MqttBroker['readClients']> };
   constructor(@Inject(ENV) private readonly env: Env) {}
 
   get enabled() { return this.env.agentTransport === 'mqtt'; }
@@ -165,6 +166,40 @@ export class MqttBroker implements WakeBroker {
     } catch {
       this.degraded('presence lookup');
       return 'UNKNOWN';
+    }
+  }
+
+  async batchPresence(agents: { id: string; token_hash: string }[]) {
+    const observed = new Map<string, { status: 'ONLINE' | 'OFFLINE'; at: Date }>();
+    if (!this.enabled || !agents.length) return observed;
+    if (!this.clients || this.clients.until <= Date.now()) {
+      this.clients = { until: Date.now() + 10_000, data: this.readClients() };
+    }
+    const snapshot = await this.clients.data;
+    if (!snapshot) return observed;
+    for (const agent of agents) {
+      const clientId = this.id(agent.id, agent.token_hash);
+      const client = snapshot.clients.get(clientId);
+      if (client && (!this.env.mqttServerlessSingleOwner || client.username === clientId) && typeof client.connected === 'boolean') {
+        observed.set(agent.id, { status: client.connected ? 'ONLINE' : 'OFFLINE', at: snapshot.at });
+      } else if (!client && snapshot.complete) {
+        observed.set(agent.id, { status: 'OFFLINE', at: snapshot.at });
+      }
+    }
+    return observed;
+  }
+
+  private async readClients() {
+    try {
+      const response = await this.request('GET', '/clients?limit=100&page=1');
+      const { data, meta } = await response.json() as { data?: { clientid: string; username?: string; connected?: boolean }[];
+        meta?: { hasnext?: boolean; count?: number; limit?: number; page?: number } };
+      if (!Array.isArray(data)) return null;
+      const complete = meta?.hasnext === false && typeof meta.count === 'number' && meta.count <= data.length && meta.page === 1;
+      return { at: new Date(), complete, clients: new Map(data.map(client => [client.clientid, client])) };
+    } catch {
+      this.degraded('batch presence lookup');
+      return null;
     }
   }
 

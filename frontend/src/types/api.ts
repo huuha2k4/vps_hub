@@ -40,6 +40,17 @@ export type PageResult<T> = {
 export type ServerStatus = 'PENDING' | 'ONLINE' | 'OFFLINE' | 'DISABLED';
 export type ConnectionStatus = 'ONLINE' | 'OFFLINE' | 'PENDING' | 'DISABLED' | 'UNKNOWN';
 export type AgentStatus = 'ACTIVE' | 'DISABLED' | 'REVOKED';
+export type Transport = 'MQTT' | 'REDIS' | 'POSTGRES';
+export type Connection = {
+  connectionStatus: ConnectionStatus;
+  connectionSource: Transport | 'REGISTRY' | 'NONE';
+  configuredTransport: Transport | 'AUTO';
+  observedTransport: Transport | null;
+  lastContactAt: string | null;
+  connectionUpdatedAt: string | null;
+  connectionCheckedAt: string;
+  canRefresh: boolean;
+};
 export type AgentAction =
   | 'SYSTEM_INFO'
   | 'GET_METRICS'
@@ -55,7 +66,7 @@ export type TaskStatus =
   | 'CANCELLED'
   | 'UNKNOWN';
 
-export type ServerItem = {
+export type ServerItem = Connection & {
   id: string;
   user_id: string;
   name: string;
@@ -71,8 +82,6 @@ export type ServerItem = {
   cpu_cores: number | null;
   total_ram_bytes: string | null;
   status: ServerStatus;
-  connectionStatus: ConnectionStatus;
-  connectionSource?: string;
   last_seen_at: string | null;
   created_at: string;
   updated_at: string;
@@ -89,7 +98,7 @@ export type CreateServerResponse = {
   enrollment: EnrollmentInfo;
 };
 
-export type AgentInfo = {
+export type AgentInfo = Connection & AgentVersionStatus & {
   id: string;
   server_id: string;
   version: string;
@@ -98,8 +107,31 @@ export type AgentInfo = {
   last_seen_at: string | null;
   installed_at: string;
   revoked_at: string | null;
-  connectionStatus: ConnectionStatus;
-  connectionSource?: string;
+  architecture: string | null;
+};
+
+export type AgentVersionStatus = {
+  latestVersion: string | null;
+  minimumVersion: string;
+  compatible: boolean | null;
+  updateAvailable: boolean;
+  releaseNotesUrl: string | null;
+  updateCommand: string;
+  uninstallCommand: string;
+};
+export type AgentRow = AgentInfo & { serverName: string };
+
+export type AuditStatus = 'SUCCESS' | 'FAILED' | 'DENIED';
+export type AuditRow = {
+  id: string;
+  serverId: string | null;
+  serverName: string | null;
+  taskId: string | null;
+  actorType: 'USER' | 'AGENT' | 'SYSTEM';
+  action: string;
+  resourceType: string | null;
+  status: AuditStatus;
+  createdAt: string;
 };
 
 export type ServerMetrics = {
@@ -126,19 +158,35 @@ export type ServerMetrics = {
 };
 
 export type SystemInfoResult = {
-  hostname: string;
-  osName: string;
-  osVersion: string;
-  kernel: string;
+  hostname: string | null;
+  osName: string | null;
+  osVersion: string | null;
+  kernel: string | null;
   architecture: string;
-  cpuModel: string;
+  cpuModel: string | null;
   cpuCores: number;
-  totalRamBytes: number;
-  totalDiskBytes: number;
+  totalRamBytes: number | null;
+  totalDiskBytes: number | null;
   uptimeSeconds: number;
   ipAddress: string | null;
   interfaces: { name: string; addresses: string[] }[];
+  publicIpv4?: string | null;
+  publicIpv6?: string | null;
+  privateIpv4?: string | null;
+  privateIpv6?: string | null;
+  swapTotalBytes?: number | null;
+  timezone?: string | null;
+  bootedAt?: string | null;
+  detectedProvider?: string | null;
+  region?: string | null;
+  agentVersion?: string;
 };
+
+export type MetricsResult = Record<
+  'cpuUsage' | 'load1m' | 'load5m' | 'load15m' | 'ramUsedBytes' | 'ramTotalBytes' |
+  'swapUsedBytes' | 'swapTotalBytes' | 'diskUsedBytes' | 'diskTotalBytes' | 'networkRxBytes' |
+  'networkTxBytes' | 'networkRxSpeed' | 'networkTxSpeed' | 'uptimeSeconds' | 'processCount', number
+>;
 
 export type ProcessEntry = {
   pid: number;
@@ -177,6 +225,25 @@ export type DetectSoftwareResult = {
   software: SoftwareEntry[];
 };
 
+export type Snapshot<T> = {
+  taskId: string;
+  status: 'SUCCESS';
+  collectedAt: string | null;
+  receivedAt: string | null;
+  collectedAtSource: 'AGENT' | 'TASK_STARTED' | 'BACKEND_RECEIVED' | null;
+  stale: boolean;
+  staleAfterSeconds: number;
+  result: T & { collectedAt?: string };
+};
+
+export type ServerSnapshots = {
+  SYSTEM_INFO: Snapshot<SystemInfoResult> | null;
+  GET_METRICS: Snapshot<MetricsResult> | null;
+  LIST_PROCESSES: Snapshot<ListProcessesResult> | null;
+  LIST_PORTS: Snapshot<ListPortsResult> | null;
+  DETECT_SOFTWARE: Snapshot<DetectSoftwareResult> | null;
+};
+
 export type AgentTask = {
   id: string;
   server_id: string;
@@ -194,6 +261,7 @@ export type AgentTask = {
   max_attempts: number;
   timeout_seconds: number;
   lease_expires_at: string | null;
+  queueExpiresAt: string | null;
   created_at: string;
   started_at: string | null;
   completed_at: string | null;

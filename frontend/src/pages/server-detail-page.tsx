@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Cpu,
   Edit3,
-  HardDrive,
   KeyRound,
   Loader2,
   Network,
@@ -19,12 +18,16 @@ import {
   Terminal,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
+import { isAxiosError } from 'axios';
 import { Link, useParams } from 'react-router-dom';
 import { EditServerModal } from '../components/edit-server-modal';
 import { EmptyState } from '../components/empty-state';
 import { EnrollmentModal } from '../components/enrollment-modal';
+import { AgentInstructionDialog, CopyButton, ReleaseNotesLink, type AgentInstruction } from '../components/agent-version';
 import { ServerStatusBadge, TaskStatusBadge } from '../components/server-status-badge';
+import { ServerSystemInfo } from '../components/server-system-info';
+import { SnapshotTime } from '../components/snapshot-time';
 import { useTaskRunner } from '../features/servers/use-task-runner';
 import { calcPercent, formatBps, formatBytes, formatDateTime, formatUptime } from '../lib/format';
 import { getApiErrorMessage } from '../services/api';
@@ -32,32 +35,31 @@ import {
   disableServer,
   getServer,
   getServerAgent,
-  getServerMetrics,
+  getServerSnapshots,
   listServerTasks,
   renewRegistrationToken,
   revokeServerAgent,
 } from '../services/servers';
-import type {
-  AgentAction,
-  DetectSoftwareResult,
-  EnrollmentInfo,
-  ListPortsResult,
-  ListProcessesResult,
-  SystemInfoResult,
-} from '../types/api';
+import type { AgentAction, EnrollmentInfo } from '../types/api';
+import { monitoringQuery } from '../services/monitoring';
+import { agentVersionLabel, allowCollection, taskActionLabel, taskErrorLabel, transportLabels } from '../lib/monitoring';
 
 type DetailTab = 'overview' | 'processes' | 'ports' | 'software' | 'agent';
 
 const TABS: { id: DetailTab; label: string; icon: typeof Server }[] = [
-  { id: 'overview', label: 'Tài nguyên & Hệ thống', icon: Cpu },
+  { id: 'overview', label: 'Tổng quan', icon: Cpu },
   { id: 'processes', label: 'Tiến trình', icon: Activity },
   { id: 'ports', label: 'Cổng mạng', icon: Network },
   { id: 'software', label: 'Phần mềm', icon: Boxes },
-  { id: 'agent', label: 'Agent & Tác vụ', icon: Terminal },
+  { id: 'agent', label: 'Agent', icon: Terminal },
 ];
 
 export function ServerDetailPage() {
   const { id = '' } = useParams<{ id: string }>();
+  return <ServerDetail key={id} id={id} />;
+}
+
+function ServerDetail({ id }: { id: string }) {
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
@@ -66,76 +68,34 @@ export function ServerDetailPage() {
   const [confirmAction, setConfirmAction] = useState<'revoke' | 'disable' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const [systemInfo, setSystemInfo] = useState<SystemInfoResult | null>(null);
-  const [processesResult, setProcessesResult] = useState<ListProcessesResult | null>(null);
-  const [portsResult, setPortsResult] = useState<ListPortsResult | null>(null);
-  const [softwareResult, setSoftwareResult] = useState<DetectSoftwareResult | null>(null);
+  const [instructions, setInstructions] = useState<AgentInstruction | null>(null);
 
-  const serverQuery = useQuery({
-    queryKey: ['server', id],
-    queryFn: () => getServer(id),
-    enabled: Boolean(id),
-    refetchOnWindowFocus: false,
+  const serverQuery = useQuery({ ...monitoringQuery, queryKey: ['server', id], queryFn: () => getServer(id), enabled: Boolean(id) });
+  const agentQuery = useQuery({ ...monitoringQuery, queryKey: ['server-agent', id], queryFn: () => getServerAgent(id), enabled: Boolean(id) });
+  const snapshotsQuery = useQuery({
+    ...monitoringQuery, queryKey: ['server-snapshots', id],
+    queryFn: ({ signal }) => getServerSnapshots(id, signal), enabled: Boolean(id),
   });
-
-  const agentQuery = useQuery({
-    queryKey: ['server-agent', id],
-    queryFn: () => getServerAgent(id),
-    enabled: Boolean(id),
-    refetchOnWindowFocus: false,
-  });
-
-  const metricsQuery = useQuery({
-    queryKey: ['server-metrics', id],
-    queryFn: () => getServerMetrics(id),
-    enabled: Boolean(id),
-    refetchOnWindowFocus: false,
-  });
-
   const tasksQuery = useQuery({
-    queryKey: ['server-tasks', id],
-    queryFn: () => listServerTasks(id, 1, 20),
-    enabled: Boolean(id),
-    refetchOnWindowFocus: false,
+    ...monitoringQuery, queryKey: ['server-tasks', id],
+    queryFn: () => listServerTasks(id, 1, 20), enabled: activeTab === 'agent' && Boolean(id),
   });
-
   const runner = useTaskRunner({
     serverId: id,
-    onSuccess: (completed) => {
-      tasksQuery.refetch();
-      if (completed.action === 'GET_METRICS') {
-        metricsQuery.refetch();
-        serverQuery.refetch();
-        agentQuery.refetch();
-      } else if (completed.action === 'SYSTEM_INFO' && completed.result) {
-        setSystemInfo(completed.result as unknown as SystemInfoResult);
-        serverQuery.refetch();
-      } else if (completed.action === 'LIST_PROCESSES' && completed.result) {
-        setProcessesResult(completed.result as unknown as ListProcessesResult);
-      } else if (completed.action === 'LIST_PORTS' && completed.result) {
-        setPortsResult(completed.result as unknown as ListPortsResult);
-      } else if (completed.action === 'DETECT_SOFTWARE' && completed.result) {
-        setSoftwareResult(completed.result as unknown as DetectSoftwareResult);
+    onFinish: (task) => {
+      void queryClient.invalidateQueries({ queryKey: ['server-tasks', id] });
+      if (task.status !== 'SUCCESS') return;
+      void queryClient.invalidateQueries({ queryKey: ['server-snapshots', id] });
+      if (task.action === 'GET_METRICS') void queryClient.invalidateQueries({ queryKey: ['server-metrics', id] });
+      if (task.action === 'SYSTEM_INFO') {
+        void queryClient.invalidateQueries({ queryKey: ['server', id] });
+        void queryClient.invalidateQueries({ queryKey: ['servers'] });
       }
     },
+    onRequestError: (error) => {
+      if (isAxiosError(error) && error.response?.status === 409) void serverQuery.refetch();
+    },
   });
-
-  // Trigger initial metrics snapshot collection once on open if server has an active agent & no snapshot yet
-  const autoRequestedRef = useRef<string | null>(null);
-  useEffect(() => {
-    const srv = serverQuery.data;
-    if (!srv || autoRequestedRef.current === srv.id) return;
-    if (
-      srv.status !== 'DISABLED' &&
-      srv.status !== 'PENDING' &&
-      (srv.connectionStatus === 'ONLINE' || agentQuery.data?.status === 'ACTIVE') &&
-      metricsQuery.isFetched &&
-      !metricsQuery.data
-    ) {
-      autoRequestedRef.current = srv.id;
-      runner.trigger('GET_METRICS');
-    }
-  }, [serverQuery.data, agentQuery.data, metricsQuery.isFetched, metricsQuery.data, runner]);
 
   const renewMutation = useMutation({
     mutationFn: () => renewRegistrationToken(id),
@@ -155,6 +115,8 @@ export function ServerDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['server-agent', id] });
       queryClient.invalidateQueries({ queryKey: ['server-tasks', id] });
       queryClient.invalidateQueries({ queryKey: ['servers'] });
+      queryClient.invalidateQueries({ queryKey: ['agents'] });
+      queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
     },
     onError: (err) => setActionError(getApiErrorMessage(err, 'Không thể thu hồi Agent.')),
   });
@@ -168,6 +130,8 @@ export function ServerDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['server-agent', id] });
       queryClient.invalidateQueries({ queryKey: ['server-tasks', id] });
       queryClient.invalidateQueries({ queryKey: ['servers'] });
+      queryClient.invalidateQueries({ queryKey: ['agents'] });
+      queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
     },
     onError: (err) => setActionError(getApiErrorMessage(err, 'Không thể vô hiệu hóa máy chủ.')),
   });
@@ -200,19 +164,37 @@ export function ServerDetailPage() {
 
   const server = serverQuery.data;
   const agent = agentQuery.data;
-  const metrics = metricsQuery.data;
-  const canRunActions = server.status !== 'DISABLED' && agent?.status === 'ACTIVE';
+  const snapshots = snapshotsQuery.data;
+  const systemInfo = snapshots?.SYSTEM_INFO?.result;
+  const addresses = [
+    ['Public IPv4', systemInfo?.publicIpv4], ['Public IPv6', systemInfo?.publicIpv6],
+    ['Private IPv4', systemInfo?.privateIpv4], ['Private IPv6', systemInfo?.privateIpv6],
+    ['IP đã ghi nhận', systemInfo?.publicIpv4 === undefined && systemInfo?.publicIpv6 === undefined ? server.public_ip : null],
+  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+  const metrics = snapshots?.GET_METRICS?.result;
+  const processesResult = snapshots?.LIST_PROCESSES?.result;
+  const portsResult = snapshots?.LIST_PORTS?.result;
+  const softwareResult = snapshots?.DETECT_SOFTWARE?.result;
+  const offline = server.connectionStatus === 'OFFLINE' || server.connectionStatus === 'DISABLED';
+  const canRunActions = allowCollection(server);
+  const transport = transportLabels(server);
+  const blockedReason = server.connectionStatus === 'OFFLINE' ? 'VPS đang ngoại tuyến. Bạn vẫn có thể xem dữ liệu đã lưu.'
+    : server.connectionStatus === 'PENDING' ? 'Cài và kết nối Agent để thu thập dữ liệu.'
+      : server.connectionStatus === 'DISABLED' || agent?.status === 'REVOKED' ? 'Agent đã bị vô hiệu hóa hoặc thu hồi.'
+        : 'Chưa đủ thông tin kết nối để thu thập dữ liệu.';
+  const collectDisabled = !canRunActions || runner.isRunning;
 
   const triggerAction = (action: AgentAction) => {
+    if (collectDisabled) return;
     setActionError(null);
-    runner.trigger(action);
+    void runner.trigger(action);
   };
 
   return (
     <div className="w-full space-y-5">
       {/* Top Bar */}
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800/80">
-        <div className="space-y-1.5">
+        <div className="min-w-0 space-y-1.5">
           <Link
             to="/servers"
             className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
@@ -225,18 +207,35 @@ export function ServerDetailPage() {
             <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
               {server.name}
             </h1>
-            <ServerStatusBadge status={server.connectionStatus} source={server.connectionSource} />
+            <ServerStatusBadge status={server.connectionStatus} />
           </div>
 
+          {addresses.length > 0 ? (
+            <dl className="flex flex-wrap gap-2" aria-label="Địa chỉ IP của VPS">
+              {addresses.map(([label, address]) => (
+                <div key={label} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-800 dark:bg-[#0d1424]">
+                  <dt className="text-slate-500 dark:text-slate-400">{label}</dt>
+                  <dd className="flex min-w-0 flex-wrap items-center gap-2">
+                    <code className="break-all font-semibold">{address}</code>
+                    <CopyButton key={address} value={address} label={`Sao chép ${label}`} />
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p className="text-xs text-slate-500 dark:text-slate-400">{snapshotsQuery.isPending ? 'Đang tải địa chỉ IP…' : snapshotsQuery.isError ? 'Không tải được địa chỉ IP.' : 'Chưa ghi nhận địa chỉ IP.'}</p>
+          )}
+
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {server.public_ip || server.hostname || 'Chưa có IP'} •{' '}
             {server.os_name ? `${server.os_name} ${server.os_version ?? ''}`.trim() : 'Chưa đồng bộ hệ điều hành'} •{' '}
-            Liên hệ gần nhất: {formatDateTime(server.last_seen_at)}
+            Liên hệ gần nhất {formatDateTime(server.lastContactAt ?? server.last_seen_at)}
           </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Cấu hình <strong>{transport.configured}</strong> · Quan sát <strong>{transport.observed}</strong></p>
+          {!canRunActions && <p className="text-xs text-amber-700 dark:text-amber-300">{blockedReason}</p>}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {server.status !== 'DISABLED' && (!agent || agent.status !== 'ACTIVE') && (
+          {server.status !== 'DISABLED' && (agentQuery.isSuccess && (!agent || agent.status !== 'ACTIVE')) && (
             <button
               type="button"
               disabled={renewMutation.isPending}
@@ -259,18 +258,18 @@ export function ServerDetailPage() {
 
           <button
             type="button"
-            disabled={!canRunActions || runner.isRunning}
+            disabled={collectDisabled}
             onClick={() => triggerAction('GET_METRICS')}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${runner.isRunning ? 'animate-spin' : ''}`} />
-            <span>{runner.isRunning ? 'Đang thu thập...' : 'Làm mới metrics'}</span>
+            <span>{runner.isRunning ? 'Đang thu thập...' : 'Làm mới tài nguyên'}</span>
           </button>
         </div>
       </div>
 
       {/* Async Task Status Banner */}
-      {(runner.task || runner.error || runner.timedOutClient || actionError) && (
+      {(runner.task || runner.isRunning || runner.error || actionError) && (
         <div
           role="status"
           className={`flex flex-col gap-2 rounded-xl border px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${
@@ -293,19 +292,16 @@ export function ServerDetailPage() {
               {actionError || runner.error ? (
                 <span>{actionError ?? runner.error}</span>
               ) : runner.timedOutClient ? (
-                <span>Hết thời gian chờ phản hồi trên trình duyệt (5 phút). Agent có thể đang ngoại tuyến hoặc gián đoạn.</span>
+                <span>Đã hết thời gian theo dõi trên trình duyệt. Tác vụ trên Backend vẫn tiếp tục nếu còn hạn.</span>
+              ) : runner.status === 'stopped' ? (
+                <span>Đã dừng theo dõi. Tác vụ trên Backend vẫn tiếp tục nếu còn hạn.</span>
               ) : runner.task ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold">Tác vụ {runner.task.action}</span>
+                  <span className="font-semibold">{taskActionLabel(runner.task.action)}</span>
                   <TaskStatusBadge status={runner.task.status} />
-                  {runner.isRunning && (
-                    <span className="opacity-80">
-                      (Lần poll đầu của Agent ở chế độ Redis rảnh có thể mất tối đa ~4–5 phút)
-                    </span>
-                  )}
-                  {runner.task.error_message && <span>• {runner.task.error_message}</span>}
+                  {runner.task.error_message && <span>· {taskErrorLabel(runner.task.error_message)}</span>}
                 </div>
-              ) : null}
+              ) : <span>Đang gửi yêu cầu thu thập…</span>}
             </div>
           </div>
 
@@ -334,17 +330,29 @@ export function ServerDetailPage() {
       )}
 
       {/* Tabs */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800/80" role="tablist">
-        {TABS.map(({ id: tabId, label, icon: Icon }) => {
+      <div className="flex max-w-full items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-800/80" role="tablist" aria-label="Chi tiết VPS">
+        {TABS.map(({ id: tabId, label, icon: Icon }, index) => {
           const active = activeTab === tabId;
           return (
             <button
               key={tabId}
               type="button"
               role="tab"
+              id={`vps-tab-${tabId}`}
+              aria-controls="vps-tab-panel"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               onClick={() => setActiveTab(tabId)}
-              className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition sm:text-sm ${
+              onKeyDown={(event) => {
+                const target = event.key === 'Home' ? 0 : event.key === 'End' ? TABS.length - 1
+                  : event.key === 'ArrowRight' ? (index + 1) % TABS.length
+                    : event.key === 'ArrowLeft' ? (index + TABS.length - 1) % TABS.length : -1;
+                if (target < 0) return;
+                event.preventDefault();
+                setActiveTab(TABS[target].id);
+                document.getElementById(`vps-tab-${TABS[target].id}`)?.focus();
+              }}
+              className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-xs font-medium transition sm:text-sm ${
                 active
                   ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
                   : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -357,151 +365,80 @@ export function ServerDetailPage() {
         })}
       </div>
 
+      <div id="vps-tab-panel" role="tabpanel" aria-labelledby={`vps-tab-${activeTab}`} className="min-w-0 space-y-4">
+      {activeTab !== 'agent' && snapshotsQuery.isPending && <p role="status" className="text-sm text-slate-500 dark:text-slate-400">Đang tải dữ liệu đã lưu…</p>}
+      {activeTab !== 'agent' && snapshotsQuery.isError && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
+        {getApiErrorMessage(snapshotsQuery.error, 'Không thể tải dữ liệu đã lưu.')}
+        <button type="button" onClick={() => void snapshotsQuery.refetch()} className="font-medium underline">Thử tải lại</button>
+      </div>}
+
       {/* Tab 1: Overview & Metrics */}
       {activeTab === 'overview' && (
         <div className="space-y-5">
-          {!metrics ? (
+          {!metrics ? snapshotsQuery.isSuccess && (
             <EmptyState
               icon={Cpu}
               title="Chưa có snapshot tài nguyên"
               description={
                 canRunActions
-                  ? 'Nhấn "Làm mới metrics" ở góc trên để yêu cầu Agent thu thập CPU, RAM, Disk và băng thông mạng.'
-                  : 'Máy chủ chưa có Agent hoạt động. Hãy cài đặt hoặc cấp token cho Agent để thu thập tài nguyên.'
+                  ? 'Nhấn "Làm mới tài nguyên" ở góc trên để yêu cầu Agent thu thập CPU, RAM, Disk và băng thông mạng.'
+                  : blockedReason
               }
             />
           ) : (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <span>Snapshot thu thập lúc: {formatDateTime(metrics.collectedAt || metrics.collected_at)}</span>
-                <span>Uptime: {formatUptime(metrics.uptime_seconds)} • Tiến trình: {metrics.process_count}</span>
+                <SnapshotTime snapshot={snapshots?.GET_METRICS} offline={offline} />
+                <span>Hoạt động: {formatUptime(metrics.uptimeSeconds)} • Tiến trình: {metrics.processCount}</span>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2 sm:gap-4 lg:grid-cols-4">
                 <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800/80 dark:bg-[#0d1424]">
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">CPU Usage</p>
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">CPU sử dụng</p>
                   <p className="mt-1 text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
-                    {metrics.cpu_usage.toFixed(1)}%
+                    {metrics.cpuUsage.toFixed(1)}%
                   </p>
                   <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                    Load: {metrics.load_1m.toFixed(2)} / {metrics.load_5m.toFixed(2)} / {metrics.load_15m.toFixed(2)}
+                    Load: {metrics.load1m.toFixed(2)} / {metrics.load5m.toFixed(2)} / {metrics.load15m.toFixed(2)}
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800/80 dark:bg-[#0d1424]">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">RAM</p>
                   <p className="mt-1 text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
-                    {calcPercent(metrics.ram_used_bytes, metrics.ram_total_bytes)}%
+                    {calcPercent(metrics.ramUsedBytes, metrics.ramTotalBytes)}%
                   </p>
                   <p className="mt-1 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                    {formatBytes(metrics.ram_used_bytes)} / {formatBytes(metrics.ram_total_bytes)}
+                    {formatBytes(metrics.ramUsedBytes)} / {formatBytes(metrics.ramTotalBytes)}
                   </p>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Swap {formatBytes(metrics.swapUsedBytes)} / {formatBytes(metrics.swapTotalBytes)}</p>
                 </div>
 
                 <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800/80 dark:bg-[#0d1424]">
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Disk</p>
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Ổ đĩa</p>
                   <p className="mt-1 text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
-                    {calcPercent(metrics.disk_used_bytes, metrics.disk_total_bytes)}%
+                    {calcPercent(metrics.diskUsedBytes, metrics.diskTotalBytes)}%
                   </p>
                   <p className="mt-1 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                    {formatBytes(metrics.disk_used_bytes)} / {formatBytes(metrics.disk_total_bytes)}
+                    {formatBytes(metrics.diskUsedBytes)} / {formatBytes(metrics.diskTotalBytes)}
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800/80 dark:bg-[#0d1424]">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Băng thông mạng</p>
                   <p className="mt-1 text-sm font-semibold text-slate-900 tabular-nums dark:text-slate-50">
-                    ↓ {formatBps(metrics.network_rx_speed)} • ↑ {formatBps(metrics.network_tx_speed)}
+                    ↓ {formatBps(metrics.networkRxSpeed)} • ↑ {formatBps(metrics.networkTxSpeed)}
                   </p>
                   <p className="mt-1 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                    Tổng: ↓ {formatBytes(metrics.network_rx_bytes)} / ↑ {formatBytes(metrics.network_tx_bytes)}
+                    Tổng: ↓ {formatBytes(metrics.networkRxBytes)} / ↑ {formatBytes(metrics.networkTxBytes)}
                   </p>
                 </div>
               </div>
             </div>
           )}
 
-          {/* System Information */}
-          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#0d1424]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <HardDrive className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Thông tin phần cứng & Hệ điều hành
-                </h2>
-              </div>
-              <button
-                type="button"
-                disabled={!canRunActions || runner.isRunning}
-                onClick={() => triggerAction('SYSTEM_INFO')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>Thu thập SYSTEM_INFO</span>
-              </button>
-            </div>
-
-            <dl className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
-              <div>
-                <dt className="text-slate-500 dark:text-slate-400">Hostname</dt>
-                <dd className="mt-0.5 font-medium text-slate-900 dark:text-slate-100">
-                  {systemInfo?.hostname ?? server.hostname ?? '—'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 dark:text-slate-400">Hệ điều hành</dt>
-                <dd className="mt-0.5 font-medium text-slate-900 dark:text-slate-100">
-                  {systemInfo
-                    ? `${systemInfo.osName} ${systemInfo.osVersion}`
-                    : server.os_name
-                      ? `${server.os_name} ${server.os_version ?? ''}`.trim()
-                      : '—'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 dark:text-slate-400">Kernel & Kiến trúc</dt>
-                <dd className="mt-0.5 font-medium text-slate-900 dark:text-slate-100">
-                  {(systemInfo?.kernel ?? server.kernel_version ?? '—')} •{' '}
-                  {systemInfo?.architecture ?? server.architecture ?? '—'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 dark:text-slate-400">CPU</dt>
-                <dd className="mt-0.5 font-medium text-slate-900 dark:text-slate-100">
-                  {systemInfo?.cpuModel ?? server.cpu_model ?? '—'} (
-                  {systemInfo?.cpuCores ?? server.cpu_cores ?? '—'} vCPU)
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 dark:text-slate-400">Tổng RAM</dt>
-                <dd className="mt-0.5 font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                  {formatBytes(systemInfo?.totalRamBytes ?? server.total_ram_bytes)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 dark:text-slate-400">Nhà cung cấp / Mô tả</dt>
-                <dd className="mt-0.5 font-medium text-slate-900 dark:text-slate-100">
-                  {server.provider || '—'} {server.description ? `• ${server.description}` : ''}
-                </dd>
-              </div>
-            </dl>
-
-            {systemInfo?.interfaces && systemInfo.interfaces.length > 0 && (
-              <div className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-800/80">
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Card mạng:</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {systemInfo.interfaces.map((iface) => (
-                    <span
-                      key={iface.name}
-                      className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-                    >
-                      {iface.name}: {iface.addresses.join(', ') || '—'}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
+          <ServerSystemInfo server={server} snapshot={snapshots?.SYSTEM_INFO} metrics={metrics} version={agent?.version}
+            disabled={collectDisabled} onCollect={() => triggerAction('SYSTEM_INFO')} />
         </div>
       )}
 
@@ -514,7 +451,7 @@ export function ServerDetailPage() {
             </p>
             <button
               type="button"
-              disabled={!canRunActions || runner.isRunning}
+              disabled={collectDisabled}
               onClick={() => triggerAction('LIST_PROCESSES')}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
             >
@@ -523,11 +460,12 @@ export function ServerDetailPage() {
             </button>
           </div>
 
-          {!processesResult ? (
+          <SnapshotTime snapshot={snapshots?.LIST_PROCESSES} offline={offline} />
+          {!processesResult ? snapshotsQuery.isSuccess && (
             <EmptyState
               icon={Activity}
               title="Chưa có dữ liệu tiến trình"
-              description='Nhấn "Thu thập tiến trình" để gửi yêu cầu LIST_PROCESSES tới Agent.'
+              description={canRunActions ? 'Nhấn “Thu thập tiến trình” để lấy danh sách từ Agent.' : blockedReason}
             />
           ) : (
             <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#0d1424]">
@@ -576,7 +514,7 @@ export function ServerDetailPage() {
             </p>
             <button
               type="button"
-              disabled={!canRunActions || runner.isRunning}
+              disabled={collectDisabled}
               onClick={() => triggerAction('LIST_PORTS')}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
             >
@@ -585,11 +523,12 @@ export function ServerDetailPage() {
             </button>
           </div>
 
-          {!portsResult ? (
+          <SnapshotTime snapshot={snapshots?.LIST_PORTS} offline={offline} />
+          {!portsResult ? snapshotsQuery.isSuccess && (
             <EmptyState
               icon={Network}
               title="Chưa có dữ liệu cổng mạng"
-              description='Nhấn "Quét cổng đang mở" để gửi yêu cầu LIST_PORTS tới Agent.'
+              description={canRunActions ? 'Nhấn “Quét cổng đang mở” để lấy danh sách từ Agent.' : blockedReason}
             />
           ) : (
             <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#0d1424]">
@@ -631,7 +570,7 @@ export function ServerDetailPage() {
             </p>
             <button
               type="button"
-              disabled={!canRunActions || runner.isRunning}
+              disabled={collectDisabled}
               onClick={() => triggerAction('DETECT_SOFTWARE')}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
             >
@@ -640,11 +579,12 @@ export function ServerDetailPage() {
             </button>
           </div>
 
-          {!softwareResult ? (
+          <SnapshotTime snapshot={snapshots?.DETECT_SOFTWARE} offline={offline} />
+          {!softwareResult ? snapshotsQuery.isSuccess && (
             <EmptyState
               icon={Boxes}
               title="Chưa kiểm tra phần mềm"
-              description='Nhấn "Kiểm tra phần mềm" để gửi yêu cầu DETECT_SOFTWARE (timeout 35 giây) tới Agent.'
+              description={canRunActions ? 'Nhấn “Kiểm tra phần mềm” để thu thập thông tin từ Agent.' : blockedReason}
             />
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -679,7 +619,9 @@ export function ServerDetailPage() {
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Trạng thái Agent
               </h2>
-              {!agent ? (
+              {agentQuery.isPending ? <p className="mt-3 text-sm">Đang tải thông tin Agent…</p> : agentQuery.isError ? (
+                <p role="alert" className="mt-3 text-sm text-rose-700 dark:text-rose-300">{getApiErrorMessage(agentQuery.error)} <button onClick={() => void agentQuery.refetch()} className="underline">Thử lại</button></p>
+              ) : !agent ? (
                 <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
                   Máy chủ này chưa từng đăng ký Agent.
                 </p>
@@ -687,27 +629,23 @@ export function ServerDetailPage() {
                 <dl className="mt-4 space-y-2.5 text-xs">
                   <div className="flex justify-between">
                     <dt className="text-slate-500 dark:text-slate-400">Trạng thái kết nối</dt>
-                    <dd><ServerStatusBadge status={agent.connectionStatus} source={agent.connectionSource} /></dd>
+                    <dd><ServerStatusBadge status={agent.connectionStatus} /></dd>
                   </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-500 dark:text-slate-400">Trạng thái Agent</dt>
-                    <dd className="font-medium">{agent.status}</dd>
-                  </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-500 dark:text-slate-400">Phiên bản</dt>
-                    <dd className="font-mono">{agent.version}</dd>
-                  </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-500 dark:text-slate-400">Chu kỳ poll</dt>
-                    <dd>{agent.poll_interval}s</dd>
-                  </div>
+                  <div className="flex justify-between gap-2"><dt>Phiên bản đang chạy</dt><dd className="font-mono">{agent.version}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Phiên bản mới nhất đã xác minh</dt><dd>{agent.latestVersion ?? 'Chưa xác minh'}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Phiên bản tối thiểu</dt><dd>{agent.minimumVersion ?? '—'}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Tương thích</dt><dd>{agent.compatible === true ? 'Tương thích' : agent.compatible === false ? 'Không tương thích' : 'Chưa xác định'}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Cập nhật</dt><dd>{agentVersionLabel(agent)}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Transport cấu hình</dt><dd>{transportLabels(agent).configured}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Transport quan sát</dt><dd>{transportLabels(agent).observed}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Mốc trạng thái</dt><dd>{formatDateTime(agent.connectionUpdatedAt)}</dd></div>
                   <div className="flex justify-between">
                     <dt className="text-slate-500 dark:text-slate-400">Cài đặt lúc</dt>
                     <dd>{formatDateTime(agent.installed_at)}</dd>
                   </div>
                   <div className="flex justify-between">
                     <dt className="text-slate-500 dark:text-slate-400">Liên hệ gần nhất</dt>
-                    <dd>{formatDateTime(agent.last_seen_at)}</dd>
+                    <dd>{formatDateTime(agent.lastContactAt ?? agent.last_seen_at)}</dd>
                   </div>
                 </dl>
               )}
@@ -721,8 +659,16 @@ export function ServerDetailPage() {
                 Thu hồi Agent sẽ vô hiệu hóa credential hiện tại và hủy các tác vụ đang mở. Vô hiệu hóa VPS giữ lại toàn bộ lịch sử tác vụ.
               </p>
 
-              <div className="mt-4 flex flex-wrap gap-2.5">
-                {server.status !== 'DISABLED' && (!agent || agent.status !== 'ACTIVE') && (
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <button type="button" disabled={serverQuery.isFetching || agentQuery.isFetching} onClick={() => {
+                  void serverQuery.refetch();
+                  void agentQuery.refetch();
+                }} className="rounded-lg border border-slate-200 px-3 py-2 text-xs disabled:opacity-50 dark:border-slate-700">Kiểm tra kết nối</button>
+                {agent?.status === 'ACTIVE' && agent.updateAvailable && <button type="button" onClick={() => setInstructions('update')} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700">Cập nhật Agent</button>}
+                {agent?.uninstallCommand && <button type="button" onClick={() => setInstructions('uninstall')} className="rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-slate-700">Gỡ Agent</button>}
+                {agent?.uninstallCommand && server.status !== 'DISABLED' && <button type="button" onClick={() => setInstructions('reinstall')} className="rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-slate-700">Cài lại Agent</button>}
+                <ReleaseNotesLink url={agent?.releaseNotesUrl} />
+                {server.status !== 'DISABLED' && (agentQuery.isSuccess && (!agent || agent.status !== 'ACTIVE')) && (
                   <button
                     type="button"
                     disabled={renewMutation.isPending}
@@ -756,6 +702,7 @@ export function ServerDetailPage() {
                   </button>
                 )}
               </div>
+              <Link to={`/activity?serverId=${id}`} className="mt-4 inline-flex text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">Xem nhật ký hoạt động của VPS</Link>
             </section>
           </div>
 
@@ -763,7 +710,7 @@ export function ServerDetailPage() {
           <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#0d1424]">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800/80">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Lịch sử tác vụ ({tasksQuery.data?.total ?? 0})
+                Lịch sử tác vụ {tasksQuery.data && `(${tasksQuery.data.total})`}
               </h2>
               <button
                 type="button"
@@ -785,7 +732,9 @@ export function ServerDetailPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80">
-                  {(tasksQuery.data?.items ?? []).length === 0 ? (
+                  {tasksQuery.isPending || tasksQuery.isError ? (
+                    <tr><td colSpan={5} className="px-4 py-6 text-center">{tasksQuery.isPending ? 'Đang tải lịch sử…' : getApiErrorMessage(tasksQuery.error)}</td></tr>
+                  ) : (tasksQuery.data?.items ?? []).length === 0 ? (
                     <tr>
                       <td colSpan={5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
                         Chưa có tác vụ nào được ghi nhận.
@@ -794,9 +743,9 @@ export function ServerDetailPage() {
                   ) : (
                     tasksQuery.data!.items.map((t) => (
                       <tr key={t.id}>
-                        <td className="px-4 py-2.5 font-mono font-medium">{t.action}</td>
+                        <td className="px-4 py-2.5 font-mono font-medium">{taskActionLabel(t.action)}</td>
                         <td className="px-4 py-2.5"><TaskStatusBadge status={t.status} /></td>
-                        <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400">{t.error_message || '—'}</td>
+                        <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400">{t.error_message ? taskErrorLabel(t.error_message) : '—'}</td>
                         <td className="px-4 py-2.5">{formatDateTime(t.created_at)}</td>
                         <td className="px-4 py-2.5">{formatDateTime(t.completed_at)}</td>
                       </tr>
@@ -808,6 +757,9 @@ export function ServerDetailPage() {
           </section>
         </div>
       )}
+      </div>
+
+      {agent && instructions && <AgentInstructionDialog agent={agent} mode={instructions} onClose={() => setInstructions(null)} />}
 
       {editOpen && <EditServerModal server={server} onClose={() => setEditOpen(false)} />}
 

@@ -12,7 +12,7 @@ const CONNECTION_MAP: Record<ConnectionStatus, { label: string; dot: string; pil
     pill: 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-400',
   },
   PENDING: {
-    label: 'Chờ cài Agent',
+    label: 'Chưa kết nối Agent',
     dot: 'bg-amber-500',
     pill: 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-400',
   },
@@ -30,10 +30,8 @@ const CONNECTION_MAP: Record<ConnectionStatus, { label: string; dot: string; pil
 
 export function ServerStatusBadge({
   status,
-  source,
 }: {
   status: ConnectionStatus;
-  source?: string;
 }) {
   const cfg = CONNECTION_MAP[status] ?? CONNECTION_MAP.UNKNOWN;
   return (
@@ -44,17 +42,12 @@ export function ServerStatusBadge({
         <span className={`h-1.5 w-1.5 rounded-full ${cfg.dot}`} aria-hidden="true" />
         <span>{cfg.label}</span>
       </span>
-      {source === 'MQTT' && (
-        <span
-          title="Trạng thái presence từ MQTT broker"
-          className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-400"
-        >
-          MQTT
-        </span>
-      )}
     </span>
   );
 }
+
+export const connectionLabel = (status: ConnectionStatus) => CONNECTION_MAP[status].label;
+
 
 const TASK_MAP: Record<TaskStatus, { label: string; pill: string }> = {
   PENDING: {

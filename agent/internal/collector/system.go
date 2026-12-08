@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"runtime"
 	"strconv"
@@ -97,7 +98,7 @@ func SystemInfo(ctx context.Context) (any, error) {
 		}
 	}
 	interfaces := make([]networkInterface, 0)
-	var publicIP *string
+	var network networkAddresses
 	devices, err := net.Interfaces()
 	if err != nil {
 		return nil, err
@@ -120,21 +121,71 @@ func SystemInfo(ctx context.Context) (any, error) {
 			}
 			value := ip.String()
 			entry.Addresses = append(entry.Addresses, value)
-			if publicIP == nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
-				publicIP = &value
+			if addr, valid := netip.AddrFromSlice(ip); valid && device.Flags&net.FlagUp != 0 {
+				network.observe(addr.Unmap())
 			}
 		}
 		interfaces = append(interfaces, entry)
 	}
-	totalDisk, _, err := disk()
-	if err != nil {
-		return nil, err
+	var totalDisk any
+	if bytes, _, err := disk(); err == nil {
+		totalDisk = bytes
+	}
+	var provider, region, timezone, bootedAt *string
+	if strings.Contains(strings.ToLower(read("/sys/class/dmi/id/sys_vendor")), "amazon ec2") ||
+		strings.Contains(strings.ToLower(read("/sys/hypervisor/uuid")), "ec2") {
+		aws := "AWS"
+		provider = &aws
+		metadata := ec2Metadata(ctx, "http://169.254.169.254")
+		network.public4 = metadata.public4
+		if metadata.private4 != nil {
+			network.private4 = metadata.private4
+		}
+		// EC2 can assign private IPv6 from GUA space. IMDS does not distinguish it.
+		network.public6 = nil
+		region = metadata.region
+	}
+	zone := clean(read("/etc/timezone"), 100)
+	if target, err := os.Readlink("/etc/localtime"); err == nil {
+		if _, name, ok := strings.Cut(target, "zoneinfo/"); ok {
+			zone = clean(name, 100)
+		}
+	}
+	if zone != "" {
+		timezone = &zone
+	}
+	for _, line := range strings.Split(read("/proc/stat"), "\n") {
+		if stamp, ok := strings.CutPrefix(line, "btime "); ok && unsigned(stamp) > 0 {
+			value := time.Unix(int64(unsigned(stamp)), 0).UTC().Format(time.RFC3339)
+			bootedAt = &value
+			break
+		}
+	}
+	mem := memory()
+	var swap, ram any
+	if size, found := mem["MemTotal"]; found {
+		ram = size
+	}
+	if size, found := mem["SwapTotal"]; found {
+		swap = size
+	}
+	publicIP := network.public4
+	if publicIP == nil {
+		publicIP = network.public6
+	}
+	text := func(value string, size int) any {
+		if value = clean(value, size); value != "" {
+			return value
+		}
+		return nil
 	}
 	return map[string]any{
-		"hostname": clean(host, 255), "osName": clean(release["NAME"], 100), "osVersion": clean(release["VERSION_ID"], 100),
-		"kernel": clean(read("/proc/sys/kernel/osrelease"), 100), "architecture": runtime.GOARCH, "cpuModel": clean(model, 255),
-		"cpuCores": runtime.NumCPU(), "totalRamBytes": memory()["MemTotal"], "totalDiskBytes": totalDisk,
+		"hostname": text(host, 255), "osName": text(release["NAME"], 100), "osVersion": text(release["VERSION_ID"], 100),
+		"kernel": text(read("/proc/sys/kernel/osrelease"), 100), "architecture": runtime.GOARCH, "cpuModel": text(model, 255),
+		"cpuCores": runtime.NumCPU(), "totalRamBytes": ram, "totalDiskBytes": totalDisk,
 		"uptimeSeconds": uptime(), "ipAddress": publicIP, "interfaces": interfaces,
+		"publicIpv4": network.public4, "publicIpv6": network.public6, "privateIpv4": network.private4, "privateIpv6": network.private6,
+		"swapTotalBytes": swap, "timezone": timezone, "bootedAt": bootedAt, "detectedProvider": provider, "region": region,
 	}, nil
 }
 

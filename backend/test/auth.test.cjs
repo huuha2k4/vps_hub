@@ -398,9 +398,12 @@ test('checks CSRF origin/header, request body size, and CORS', async () => {
 test('health and OpenAPI expose the expected contract', async () => {
   assert.deepEqual((await call('/health')).data, { status: 'ok' });
   const spec = await fetch(`${base}/api/docs-json`).then((response) => response.json());
-  assert.equal(Object.keys(spec.paths).filter((path) => !/^\/api\/(?:servers|agent)(?:\/|$)/.test(path)).length, 11);
+  assert.equal(Object.keys(spec.paths).filter((path) => !/^\/api\/(?:servers|agents?|audit-logs)(?:\/|$)/.test(path)).length, 11);
   assert.ok(spec.paths['/api/auth/refresh'].post);
   assert.ok(spec.paths['/api/users/me/password'].patch);
+  assert.ok(spec.paths['/api/audit-logs'].get);
+  assert.ok(spec.paths['/api/agents'].get);
+  assert.ok(spec.paths['/api/servers/{id}/snapshots'].get);
 });
 
 test('read-only catalog audit exposes constraints, special indexes, triggers and functions', async () => {
@@ -632,7 +635,7 @@ test('Linux Agent completes enrollment and all five actions against Nest over HT
   const dockerImage = 'golang:1.25-bookworm';
   const shared = ['--mount', 'type=bind,source=' + temporary + ',target=/state'];
   const tls = ['--mount', 'type=bind,source=' + temporary + ',target=/tls,readonly'];
-  const binary = ['--mount', 'type=bind,source=' + resolve(root, 'agent/dist') + ',target=/artifacts,readonly'];
+  const binary = ['--mount', 'type=bind,source=' + resolve(root, process.env.VPSHUB_AGENT_BINARY_DIR ?? 'agent/dist') + ',target=/artifacts,readonly'];
   let server;
   let container;
   let volume;
@@ -681,6 +684,39 @@ test('Linux Agent completes enrollment and all five actions against Nest over HT
       GET_METRICS: 'SUCCESS', SYSTEM_INFO: 'SUCCESS',
     });
     assert.ok((await call(prefix + '/metrics', { access })).data.ram_total_bytes);
+    const snapshots = (await call(prefix + '/snapshots', { access })).data;
+    assert.equal(Object.values(snapshots).filter(snapshot => snapshot?.status === 'SUCCESS').length, 5);
+    const reported = (await call(prefix + '/agent', { access })).data;
+    if (process.env.VPSHUB_AGENT_BINARY_DIR) {
+      assert.equal(reported.version, '0.2.1');
+      assert.equal(snapshots.SYSTEM_INFO.collectedAtSource, 'TASK_STARTED');
+    } else {
+      assert.equal(reported.version, '0.3.0');
+      assert.equal(snapshots.SYSTEM_INFO.collectedAtSource, 'AGENT');
+      assert.equal(snapshots.SYSTEM_INFO.result.agentVersion, '0.3.0');
+      assert.ok(snapshots.SYSTEM_INFO.result.privateIpv4);
+      assert.equal(snapshots.SYSTEM_INFO.result.publicIpv4, null);
+      assert.ok(snapshots.SYSTEM_INFO.result.bootedAt);
+    }
+    const interval = Number(process.env.VPSHUB_AGENT_BENCH_SECONDS ?? 0);
+    if (interval > 0) {
+      const sample = async () => {
+        const { stdout } = await exec('docker', ['exec', claimed, 'sh', '-c',
+          'grep VmRSS /proc/1/status; head -n 1 /sys/fs/cgroup/cpu.stat; cat /proc/1/net/dev']);
+        const [memory, cpu, , , ...interfaces] = stdout.trim().split(/\r?\n/);
+        return { rssKiB: Number(memory.match(/\d+/)[0]), cpuUsec: Number(cpu.match(/\d+/)[0]),
+          netBytes: interfaces.filter(line => !line.trimStart().startsWith('lo:')).reduce((total, line) => {
+            const counters = line.split(':')[1].trim().split(/\s+/).map(Number);
+            return total + counters[0] + counters[8];
+          }, 0) };
+      };
+      await new Promise(done => setTimeout(done, 6000));
+      const before = await sample();
+      await new Promise(done => setTimeout(done, interval * 1000));
+      const after = await sample();
+      console.log('Agent idle benchmark', { version: reported.version, seconds: interval, rssKiB: after.rssKiB,
+        cpuUsec: after.cpuUsec - before.cpuUsec, netBytes: after.netBytes - before.netBytes });
+    }
   } finally {
     try {
       if (container) await exec('docker', ['stop', '--time', '3', container]);
@@ -691,6 +727,56 @@ test('Linux Agent completes enrollment and all five actions against Nest over HT
       await rmdir(temporary);
     }
   }
+});
+
+test('monitoring expires queued work, exposes owner-only history, and gates refresh by evidence', async () => {
+  const { hashPassword } = require('../dist/src/common/utils/credentials.js');
+  const loginAccount = async name => {
+    await db.user.create({ data: { username: name, email: `${name}@example.test`, passwordHash: await hashPassword(password) } });
+    return (await login(name)).data.accessToken;
+  };
+  const access = await loginAccount('monitoring-owner');
+  const otherAccess = await loginAccount('monitoring-other');
+  const create = await call('/servers', { access, method: 'POST', body: { name: 'Monitoring server' } });
+  const id = create.data.server.id;
+  const path = `/servers/${id}`;
+  const owned = (route, options = {}) => call(path + route, { access, ...options });
+  assert.equal((await owned('')).data.connectionStatus, 'PENDING');
+  const registered = await call('/agent/register', { method: 'POST', body: { version: '0.2.1',
+    registrationToken: create.data.enrollment.registrationToken } });
+  const agent = registered.data;
+  assert.equal((await owned('')).data.connectionStatus, 'ONLINE');
+  const initial = (await owned('/tasks')).data.items[0];
+  await db.agent_tasks.update({ where: { id: initial.id }, data: { created_at: new Date(Date.now() - 601_000) } });
+  const expired = await owned('/tasks?action=SYSTEM_INFO&status=TIMEOUT&limit=1');
+  assert.equal(expired.data.items[0].error_message, 'TASK_QUEUE_EXPIRED');
+  const agentCall = (route, body) => call('/agent' + route, { method: 'POST', body, access: agent.credential });
+  assert.equal((await agentCall('/tasks/poll', { version: '0.2.1' })).data.task, null);
+  assert.equal((await owned(`/tasks/${initial.id}`)).data.status, 'TIMEOUT');
+  await db.agents.update({ where: { id: agent.agentId }, data: { last_seen_at: new Date(Date.now() - 901_000) } });
+  assert.equal((await owned('')).data.connectionStatus, 'OFFLINE');
+  const refresh = () => owned('/refresh', { method: 'POST', body: { action: 'GET_METRICS' } });
+  assert.equal((await refresh()).error.code, 'AGENT_OFFLINE');
+  await db.agents.update({ where: { id: agent.agentId }, data: { last_seen_at: null } });
+  assert.equal((await owned('')).data.connectionStatus, 'UNKNOWN');
+  const concurrent = await Promise.all([refresh(), refresh()]);
+  assert.equal(concurrent[0].status, 202);
+  assert.equal(concurrent[1].data.id, concurrent[0].data.id);
+  const audit = await call(`/audit-logs?serverId=${id}&action=AGENT_TASK_QUEUED&status=SUCCESS&limit=20`, { access });
+  assert.equal(audit.data.total, 2);
+  assert.ok(audit.data.items.every(item => item.serverId === id && !Object.hasOwn(item, 'details')));
+  assert.equal((await call(`/audit-logs?serverId=${id}`, { access: otherAccess })).data.total, 0);
+  assert.equal((await call('/audit-logs?from=2026-02-01T00:00:00Z&to=2026-01-01T00:00:00Z', { access })).error.code, 'INVALID_AUDIT_RANGE');
+  assert.equal((await call(`/agents?search=Monitoring&status=UNKNOWN&limit=1`, { access })).data.items[0].id, agent.agentId);
+  assert.equal((await call('/agents?search=Monitoring', { access: otherAccess })).data.total, 0);
+  assert.equal((await owned('/snapshots', { access: otherAccess })).status, 404);
+  assert.equal((await agentCall('/heartbeat', { version: '0.3.0', startup: true })).status, 200);
+  assert.equal((await agentCall('/heartbeat', { version: '0.3.0', startup: true })).status, 200);
+  assert.equal((await owned('/tasks?action=SYSTEM_INFO&status=PENDING')).data.total, 1);
+  assert.equal((await owned('/agent')).data.version, '0.3.0');
+  await owned('/agent/revoke', { method: 'POST' });
+  assert.equal((await owned('/agent')).data.connectionStatus, 'DISABLED');
+  assert.equal((await agentCall('/heartbeat', { version: '0.3.0', startup: true })).status, 401);
 });
 
 test('Redis transport reconciles cache loss and outage and measures idle command usage', {

@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { logoutSession } from '../../services/api';
+import { clearAccountQueries } from '../../app/query-client';
 
 export function useLogout() {
   const queryClient = useQueryClient();
@@ -10,7 +11,7 @@ export function useLogout() {
     mutationFn: logoutSession,
     onSettled: () => {
       queryClient.setQueryData(['auth', 'session'], null);
-      queryClient.removeQueries({ queryKey: ['auth', 'sessions'] });
+      clearAccountQueries(queryClient);
       navigate('/login', { replace: true });
     },
   });

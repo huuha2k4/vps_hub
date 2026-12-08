@@ -152,7 +152,7 @@ async function checkMqtt({ createApplication, call, listen, db, password }) {
     };
     const events = async () => (await docker('logs', name)).stderr.split(/\r?\n/)
       .filter(line => line.startsWith('{')).map(line => JSON.parse(line));
-    const online = async () => (await asOwner(path)).data.connectionStatus === 'ONLINE';
+    const online = async () => (await asOwner(path)).data.observedTransport === 'MQTT';
     const completed = async (id) => until(async function taskSucceeded() {
       const task = (await asOwner(path + '/tasks/' + id)).data;
       return task?.status === 'SUCCESS' && task;
@@ -165,8 +165,9 @@ async function checkMqtt({ createApplication, call, listen, db, password }) {
     const publish = adapter.publish.bind(adapter);
     let committed = 0;
     let suppressWake = false;
+    let countInitialTasks = true;
     adapter.publish = async agentId => {
-      assert.equal(await db().agent_tasks.count({ where: { agent_id: agentId } }), committed + 2);
+      if (countInitialTasks) assert.equal(await db().agent_tasks.count({ where: { agent_id: agentId } }), committed + 2);
       committed++;
       if (suppressWake) return false;
       return publish(agentId);
@@ -196,6 +197,7 @@ async function checkMqtt({ createApplication, call, listen, db, password }) {
     }
     console.log('MQTT benchmark enqueue to observed completion', { n: latency.length, ms: quantiles(latency) });
     assert.equal(committed, 24);
+    countInitialTasks = false;
 
     const agentRow = await db().agents.findFirstOrThrow({ where: { server_id: made.server.id } });
     const wakeTopic = variables.MQTT_TOPIC_PREFIX + '/agents/' + agentRow.id + '/wake';
@@ -211,9 +213,11 @@ async function checkMqtt({ createApplication, call, listen, db, password }) {
     await docker('stop', '--time', '5', broker);
     brokerStopped = true;
     await until(async function brokerUnavailable() {
-      return (await asOwner(path)).data.connectionStatus === 'UNKNOWN';
+      const data = (await asOwner(path)).data;
+      return data.observedTransport !== 'MQTT' && ['ONLINE', 'UNKNOWN'].includes(data.connectionStatus);
     });
     await completed(await issue('GET_METRICS'));
+    assert.equal((await asOwner(path)).data.observedTransport, 'REDIS');
     assert.ok((await events()).some(e => e.msg === 'MQTT fallback check'));
     redisDown = true;
     const pending = await issue('LIST_PORTS');
@@ -234,17 +238,25 @@ async function checkMqtt({ createApplication, call, listen, db, password }) {
     await completed(pending);
     redisDown = false;
 
+    const setCachedReconciliation = async seconds => docker('run', '--rm', '--network', 'none',
+      '--mount', 'type=volume,source=' + name + ',target=/state', 'node:24-bookworm-slim', 'node', '-e',
+      'const fs=require("node:fs");const file="/state/mqtt.json";if((fs.statSync(file).mode&0o777)!==0o600)process.exit(1);const data=JSON.parse(fs.readFileSync(file));data.reconcileSeconds=Number(process.argv[1]);fs.writeFileSync(file, JSON.stringify(data));',
+      String(seconds));
     await stop();
+    await setCachedReconciliation(3);
     const provision = adapter.provision.bind(adapter);
-    adapter.provision = async agentId => ({ ...await provision(agentId), reconcileSeconds: 3 });
+    let provisionsAfterRestart = 0;
+    adapter.provision = (...args) => { provisionsAfterRestart++; return provision(...args); };
     await start();
     await until(online);
+    assert.equal(provisionsAfterRestart, 0, 'Agent restart should reuse the existing MQTT credential');
     suppressWake = true;
     await completed(await issue('LIST_PROCESSES'));
-    suppressWake = false;
-    await stop();
-    adapter.provision = provision;
     const whileStopped = await issue('GET_METRICS');
+    await stop();
+    suppressWake = false;
+    await setCachedReconciliation(1800);
+    adapter.provision = provision;
     await start();
     await until(online, 25_000);
     await completed(whileStopped);

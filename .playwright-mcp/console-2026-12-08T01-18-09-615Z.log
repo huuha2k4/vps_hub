@@ -1,0 +1,5 @@
+[     365ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:15323/api/auth/refresh:1
+[   47488ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:15323/api/auth/refresh:1
+[ 1094329ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:15323/api/servers/a0973517-620f-47f9-84d6-65de0bb0f366:1
+[ 1094330ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:15323/api/servers/a0973517-620f-47f9-84d6-65de0bb0f366/agent:1
+[ 1094336ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:15323/api/servers/a0973517-620f-47f9-84d6-65de0bb0f366/snapshots:1

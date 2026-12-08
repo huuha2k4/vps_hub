@@ -32,3 +32,6 @@ Phase 2.1 bổ sung `connectionStatus` cho server và Agent. Field này phản �
 `DELETE` vô hiệu hóa VPS và thu hồi credential. Lịch sử task, metrics cuối cùng và audit được giữ. Thu hồi Agent cũng vô hiệu hóa token đăng ký chưa dùng và chuyển task đang mở sang `CANCELLED`. Có thể cấp mã mới sau khi thu hồi Agent trên VPS chưa bị vô hiệu hóa.
 
 Lỗi còn lại gồm 400 `VALIDATION_ERROR`, 401 `UNAUTHORIZED` hoặc `INVALID_ACCESS_TOKEN`, 404 `SERVER_NOT_FOUND` hoặc `TASK_NOT_FOUND`, 409 `SERVER_DISABLED`, `AGENT_ALREADY_REGISTERED` hoặc `AGENT_UNAVAILABLE`.
+# Phase 2.3
+
+Xem [hợp đồng Monitoring và Agent](FRONTEND_HANDOFF_PHASE2_3.md) cho snapshot, phiên bản, trạng thái kết nối, API audit log và giới hạn thời gian task.

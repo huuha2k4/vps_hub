@@ -1,7 +1,9 @@
-import { Activity, Boxes, Cpu, FolderGit2, GitBranch, Globe, LayoutTemplate, Network, ShieldCheck } from 'lucide-react';
+import { Boxes, FolderGit2, GitBranch, Globe, LayoutTemplate, Network, ShieldCheck } from 'lucide-react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from '../layouts/app-layout';
 import { AuthLayout } from '../layouts/auth-layout';
+import { ActivityPage } from '../pages/activity-page';
+import { AgentsPage } from '../pages/agents-page';
 import { DashboardPage } from '../pages/dashboard-page';
 import { FeatureUnavailablePage } from '../pages/feature-unavailable-page';
 import { LoginPage } from '../pages/login-page';
@@ -27,16 +29,7 @@ export function AppRoutes() {
           <Route path="dashboard" element={<DashboardPage />} />
           <Route path="servers" element={<ServersPage />} />
           <Route path="servers/:id" element={<ServerDetailPage />} />
-          <Route
-            path="activity"
-            element={
-              <FeatureUnavailablePage
-                title="Nhật ký hoạt động"
-                description="Theo dõi lịch sử thao tác hệ thống, đăng nhập và triển khai trên các máy chủ."
-                icon={Activity}
-              />
-            }
-          />
+          <Route path="activity" element={<ActivityPage />} />
           <Route
             path="projects"
             element={
@@ -107,16 +100,7 @@ export function AppRoutes() {
               />
             }
           />
-          <Route
-            path="agents"
-            element={
-              <FeatureUnavailablePage
-                title="Quản lý Agent"
-                description="Theo dõi trạng thái, phiên bản và khóa kết nối của VPSHub Agent."
-                icon={Cpu}
-              />
-            }
-          />
+          <Route path="agents" element={<AgentsPage />} />
           <Route path="profile" element={<ProfilePage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<PlaceholderPage title="Không tìm thấy trang" />} />

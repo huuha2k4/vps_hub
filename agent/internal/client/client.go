@@ -147,6 +147,10 @@ func (c *Client) Heartbeat(ctx context.Context, credential string) error {
 	return c.post(ctx, "/heartbeat", credential, c.presence(), nil)
 }
 
+func (c *Client) Startup(ctx context.Context, credential string) error {
+	return c.post(ctx, "/heartbeat", credential, map[string]any{"version": c.Version, "startup": true}, nil)
+}
+
 func (c *Client) presence() any {
 	if c.Version == "" {
 		return nil

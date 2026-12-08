@@ -185,7 +185,7 @@ export function ServersPage() {
                         {server.public_ip || server.hostname || '—'}
                       </td>
                       <td className="px-4 py-3.5">
-                        <ServerStatusBadge status={server.connectionStatus} source={server.connectionSource} />
+                        <ServerStatusBadge status={server.connectionStatus} />
                       </td>
                       <td className="px-4 py-3.5 text-xs text-slate-600 tabular-nums dark:text-slate-300">
                         {server.cpu_cores ? `${server.cpu_cores} vCPU` : '—'} • {formatBytes(server.total_ram_bytes)}
@@ -238,7 +238,7 @@ export function ServersPage() {
                         {server.public_ip || server.hostname || 'Chưa có IP'}
                       </p>
                     </div>
-                    <ServerStatusBadge status={server.connectionStatus} source={server.connectionSource} />
+                    <ServerStatusBadge status={server.connectionStatus} />
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs text-slate-600 dark:text-slate-400">

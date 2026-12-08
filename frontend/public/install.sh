@@ -16,6 +16,7 @@ STATE_DIR=/var/lib/vpshub-agent
 CONFIG_DIR=/etc/vpshub-agent
 UNIT_PATH=/etc/systemd/system/vpshub-agent.service
 LOCK_FILE=/run/lock/vpshub-agent.lock
+ROLLBACK_PATH=/usr/local/bin/.vpshub-agent-rollback
 
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 info() { printf '%s\n' "$*"; }
@@ -75,7 +76,7 @@ done
 [ "$(id -u)" = 0 ] || die 'Run the installer as root (sudo sh /tmp/vpshub-install.sh).'
 [ "$(uname -s)" = Linux ] && [ -d /run/systemd/system ] || die 'Linux with running systemd is required.'
 
-for tool in curl openssl sha256sum systemctl getent useradd runuser install flock mktemp sed awk; do
+for tool in curl openssl sha256sum systemctl getent useradd runuser install flock mktemp sed awk sync; do
   command -v "$tool" >/dev/null || die "Required system tool not found: $tool"
 done
 
@@ -99,6 +100,16 @@ install -d -m 0755 /usr/local/bin /run/lock
 exec 9>"$LOCK_FILE"
 flock -n 9 || die 'Another VPSHub Agent operation is running.'
 
+restore_previous() {
+  [ -f "$ROLLBACK_PATH" ] && [ ! -L "$ROLLBACK_PATH" ] && [ -x "$ROLLBACK_PATH" ] || return 1
+  mv -f "$ROLLBACK_PATH" "$BIN_PATH" && sync -f "$BIN_PATH" && systemctl restart vpshub-agent.service
+}
+
+if [ -e "$ROLLBACK_PATH" ] || [ -L "$ROLLBACK_PATH" ]; then
+  info 'Recovering the previous VPSHub Agent after an interrupted update...'
+  restore_previous || die 'Recovery failed. Check vpshub-agent.service before retrying.'
+fi
+
 do_uninstall() {
   if [ -f "$STATE_DIR/identity.json" ]; then
     [ -x "$BIN_PATH" ] && [ -f "$CONFIG_DIR/agent.env" ] || die 'Missing Agent binary or config for credential revocation.'
@@ -111,7 +122,7 @@ do_uninstall() {
     systemctl disable --now vpshub-agent.service || :
   fi
   rm -f "$UNIT_PATH" "$BIN_PATH" "$CONFIG_DIR/agent.env" "$CONFIG_DIR/release.pub" \
-    "$STATE_DIR/identity.json" "$STATE_DIR/.enrollment.lock"
+    "$STATE_DIR/identity.json" "$STATE_DIR/.enrollment.lock" "$STATE_DIR/mqtt.json"
   rmdir "$CONFIG_DIR" "$STATE_DIR" 2>/dev/null || :
   systemctl daemon-reload
   info 'VPSHub Agent uninstalled. Server and task history remain in VPSHub.'
@@ -135,9 +146,11 @@ resolve_version() {
   proto_arg="--proto =https"
   case "$backend" in http://*) proto_arg="--proto =http,https" ;; esac
   meta=$(curl $proto_arg --fail --silent --connect-timeout 8 --max-time 15 "${backend}/api/agent/version" 2>/dev/null || :)
-  detected=$(printf '%s' "$meta" | sed -n 's/.*"latestVersion":"\([0-9][^"]*\)".*/\1/p' | head -n 1)
+  detected=$(printf '%s' "$meta" | tr '\r\n' '  ' | sed -n 's/.*"latestVersion"[[:space:]]*:[[:space:]]*"\([0-9][^"]*\)".*/\1/p' | head -n 1)
   if [ -n "$detected" ] && valid_version "$detected"; then
     version=$detected
+  elif [ "$mode" = update ]; then
+    die 'Backend did not report a verified version. Retry later or specify a signed release with --version.'
   else
     version=$DEFAULT_VERSION
   fi
@@ -167,12 +180,7 @@ check_connectivity() {
   info 'Checking Backend connectivity...'
   runuser -u vpshub-agent -- "$BIN_PATH" health --backend "$target_backend" ||
     die 'Agent failed Backend health check. Check journalctl -u vpshub-agent.service.'
-  sleep 2
-  if journalctl -u vpshub-agent.service -n 25 --no-pager 2>/dev/null | grep -qiE 'mqtt.*(connected|subscribed)'; then
-    info 'Transport status: MQTT connected.'
-  else
-    info 'Transport status: HTTPS polling / standby (check journalctl -u vpshub-agent.service for MQTT details).'
-  fi
+  info 'Backend authentication confirmed. Check journalctl -u vpshub-agent.service for transport events.'
 }
 
 if [ "$mode" = "update" ]; then
@@ -181,21 +189,32 @@ if [ "$mode" = "update" ]; then
   cfg_releases=$(sed -n 's/^VPSHUB_RELEASES=//p' "$CONFIG_DIR/agent.env")
   [ -n "$cfg_backend" ] && backend=$cfg_backend
   [ -n "$cfg_releases" ] && releases=$cfg_releases
+  backend=${backend%/}
+  releases=${releases%/}
+  safe_backend_url "$backend" || die 'Invalid configured Backend URL.'
+  safe_https_url "$releases" || die 'Invalid configured release URL.'
+  explicit_version=$version
   resolve_version
   old_ver=$("$BIN_PATH" version || echo "unknown")
   if [ "$old_ver" = "$version" ]; then
     info "VPSHub Agent $version is already installed."
     exit 0
   fi
+  if [ -z "$explicit_version" ] && valid_version "$old_ver" &&
+    awk -v installed="${old_ver%%-*}" -v available="${version%%-*}" 'BEGIN {
+      split(installed, current, "."); split(available, target, ".");
+      for (i = 1; i <= 3; i++) if (current[i]+0 != target[i]+0) exit !(current[i]+0 > target[i]+0);
+      exit 1;
+    }'; then
+    die "Installed Agent $old_ver is newer than the published version $version."
+  fi
 
   work=$(mktemp -d)
   stage=$(mktemp /usr/local/bin/.vpshub-agent-XXXXXX)
   backup=$(mktemp /usr/local/bin/.vpshub-backup-XXXXXX)
-  swapped=false
   cleanup_update() {
-    if [ "$swapped" = true ]; then
-      mv -f "$backup" "$BIN_PATH"
-      systemctl restart vpshub-agent.service || printf 'Rollback restart failed.\n' >&2
+    if [ -f "$ROLLBACK_PATH" ]; then
+      restore_previous || printf 'Rollback could not restart VPSHub Agent. Check vpshub-agent.service.\n' >&2
     fi
     rm -rf "$work" "$stage" "$backup"
   }
@@ -214,21 +233,24 @@ if [ "$mode" = "update" ]; then
   [ "$("$stage" version)" = "$version" ] || die 'Signed binary version does not match requested release.'
 
   cp -p "$BIN_PATH" "$backup"
-  swapped=true
+  mv -f "$backup" "$ROLLBACK_PATH"
+  sync -f "$ROLLBACK_PATH"
   mv -f "$stage" "$BIN_PATH"
   if systemctl restart vpshub-agent.service; then
     for attempt in 1 2 3; do
       if systemctl is-active --quiet vpshub-agent.service &&
-        runuser -u vpshub-agent -- "$BIN_PATH" health --backend "$backend"; then
-        swapped=false
+        runuser -u vpshub-agent -- "$BIN_PATH" health --backend "$backend" &&
+        systemctl is-active --quiet vpshub-agent.service; then
+        sync -f "$BIN_PATH"
+        rm -f "$ROLLBACK_PATH"
+        sync -f "$BIN_PATH"
         info "Updated VPSHub Agent from $old_ver to $version."
-        check_connectivity "$backend"
         exit 0
       fi
       sleep 2
     done
   fi
-  die 'Updated binary failed health check. Restored previous version.'
+  die 'Updated binary failed health check. Restoring the previous version.'
 fi
 
 # Handle existing installation on fresh install or --reinstall

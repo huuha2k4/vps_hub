@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertCircle,
@@ -26,9 +26,11 @@ import { AddServerModal } from '../components/add-server-modal';
 import { EmptyState } from '../components/empty-state';
 import { ServerStatusBadge } from '../components/server-status-badge';
 import { useRestoreSession } from '../features/auth/use-restore-session';
-import { formatBytes, formatRelativeTime } from '../lib/format';
-import { fetchCurrentUser, getApiErrorMessage } from '../services/api';
-import { listServers } from '../services/servers';
+import { calcPercent, formatBytes, formatDateTime, formatRelativeTime } from '../lib/format';
+import { auditActionLabel, auditStatusLabel } from '../lib/monitoring';
+import { getApiErrorMessage } from '../services/api';
+import { listAuditLogs, monitoringQuery, serverInventory } from '../services/monitoring';
+import { getServerMetrics } from '../services/servers';
 
 function getGreetingPrefix() {
   const hour = new Date().getHours();
@@ -50,11 +52,9 @@ export function DashboardPage() {
   const session = useRestoreSession();
   const user = session.data;
 
-  const serversQuery = useQuery({
-    queryKey: ['servers', 1, 20],
-    queryFn: () => listServers(1, 20),
-    refetchOnWindowFocus: false,
-  });
+  const serversQuery = useQuery({ ...monitoringQuery, queryKey: ['servers', 'inventory'], queryFn: ({ signal }) => serverInventory(signal) });
+  const activityQuery = useQuery({ ...monitoringQuery, queryKey: ['audit-logs', {}, 1, 5],
+    queryFn: ({ signal }) => listAuditLogs({}, 1, 5, signal) });
 
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
@@ -63,15 +63,20 @@ export function DashboardPage() {
   const [unavailableTitle, setUnavailableTitle] = useState<string | null>(null);
 
   const servers = serversQuery.data?.items ?? [];
-  const total = serversQuery.data?.total ?? 0;
+  const total = serversQuery.data?.expectedTotal;
+  const inventoryComplete = Boolean(serversQuery.data && !serversQuery.isError && servers.length === total);
+  const resourceServers = servers.filter((server) => server.connectionStatus !== 'PENDING').slice(0, 3);
+  const metricsQueries = useQueries({ queries: resourceServers.map((server) => ({
+    ...monitoringQuery, queryKey: ['server-metrics', server.id], queryFn: ({ signal }) => getServerMetrics(server.id, signal),
+  })) });
 
   const stats = useMemo(() => {
     const online = servers.filter((s) => s.connectionStatus === 'ONLINE').length;
     const offline = servers.filter((s) => s.connectionStatus === 'OFFLINE').length;
-    const pendingOrUnknown = servers.filter(
-      (s) => s.connectionStatus === 'PENDING' || s.connectionStatus === 'UNKNOWN',
-    ).length;
-    const pct = (n: number) => (total > 0 ? `${Math.round((n / total) * 100)}%` : '0%');
+    const pending = servers.filter((s) => s.connectionStatus === 'PENDING').length;
+    const unknown = servers.filter((s) => s.connectionStatus === 'UNKNOWN').length;
+    const disabled = servers.filter((s) => s.connectionStatus === 'DISABLED').length;
+    const pct = (n: number) => total && inventoryComplete ? `${Math.round((n / total) * 100)}%` : null;
 
     const osCounts = new Map<string, number>();
     let totalRam = 0;
@@ -87,21 +92,25 @@ export function DashboardPage() {
     return {
       online,
       offline,
-      pendingOrUnknown,
+      pending, unknown, disabled,
       pctOnline: pct(online),
       pctOffline: pct(offline),
-      pctPending: pct(pendingOrUnknown),
+      pctPending: pct(pending),
+      pctUnknown: pct(unknown),
+      pctDisabled: pct(disabled),
       topOsLabel: topOs ? `${topOs[0]} (${topOs[1]})` : '—',
       totalRamLabel: totalRam > 0 ? formatBytes(totalRam) : '—',
     };
-  }, [servers, total]);
+  }, [servers, total, inventoryComplete]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
     setRefreshError(null);
     try {
-      const [freshUser] = await Promise.all([fetchCurrentUser(), serversQuery.refetch()]);
-      queryClient.setQueryData(['auth', 'session'], freshUser);
+      await Promise.all([
+        serversQuery.refetch({ throwOnError: true }), activityQuery.refetch({ throwOnError: true }),
+        queryClient.invalidateQueries({ queryKey: ['server-metrics'] }, { throwOnError: true }),
+      ]);
       const time = new Date().toLocaleTimeString('vi-VN', {
         hour: '2-digit',
         minute: '2-digit',
@@ -118,15 +127,15 @@ export function DashboardPage() {
   const statCards = [
     {
       label: 'Tổng số VPS',
-      value: String(total),
-      pill: total > 0 ? `${servers.length}/${total}` : '0%',
+      value: serversQuery.isError ? '—' : total ?? '—',
+      pill: null,
       icon: Server,
       iconBox: 'bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400',
       pillStyle: 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-400',
     },
     {
       label: 'Đang hoạt động',
-      value: String(stats.online),
+      value: inventoryComplete ? stats.online : '—',
       pill: stats.pctOnline,
       icon: Play,
       iconBox: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
@@ -134,7 +143,7 @@ export function DashboardPage() {
     },
     {
       label: 'Ngoại tuyến',
-      value: String(stats.offline),
+      value: inventoryComplete ? stats.offline : '—',
       pill: stats.pctOffline,
       icon: Power,
       iconBox: 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400',
@@ -142,10 +151,20 @@ export function DashboardPage() {
     },
     {
       label: 'Chưa kết nối Agent',
-      value: String(stats.pendingOrUnknown),
+      value: inventoryComplete ? stats.pending : '—',
       pill: stats.pctPending,
       icon: Link2Off,
       iconBox: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+      pillStyle: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+    },
+    {
+      label: 'Chưa xác định', value: inventoryComplete ? stats.unknown : '—', pill: stats.pctUnknown, icon: AlertCircle,
+      iconBox: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+      pillStyle: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+    },
+    {
+      label: 'Đã vô hiệu hóa', value: inventoryComplete ? stats.disabled : '—', pill: stats.pctDisabled, icon: Power,
+      iconBox: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
       pillStyle: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
     },
   ];
@@ -215,7 +234,7 @@ export function DashboardPage() {
       )}
 
       {/* 4 Stat Cards */}
-      <section aria-label="Thống kê máy chủ" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      <section aria-label="Thống kê máy chủ" className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 xl:grid-cols-6">
         {statCards.map(({ label, value, pill, icon: Icon, iconBox, pillStyle }) => (
           <div
             key={label}
@@ -226,15 +245,13 @@ export function DashboardPage() {
                 <Icon className="h-5 w-5" strokeWidth={2} />
               </div>
               <div className="min-w-0">
-                <p className="truncate text-xs font-medium text-slate-500 dark:text-slate-400">{label}</p>
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</p>
                 <p className="mt-0.5 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums dark:text-slate-50">
                   {value}
                 </p>
               </div>
             </div>
-            <span className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums sm:inline-flex ${pillStyle}`}>
-              {pill}
-            </span>
+            {pill && <span className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums 2xl:inline-flex ${pillStyle}`}>{pill}</span>}
           </div>
         ))}
       </section>
@@ -267,6 +284,8 @@ export function DashboardPage() {
               <div className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">
                 Đang tải danh sách máy chủ...
               </div>
+            ) : serversQuery.isError && !servers.length ? (
+              <p className="p-5 text-sm text-slate-500 dark:text-slate-400">Không thể hiển thị danh sách VPS.</p>
             ) : servers.length === 0 ? (
               <div className="p-4 sm:p-5">
                 <EmptyState
@@ -305,7 +324,7 @@ export function DashboardPage() {
                           >
                             {server.name}
                           </Link>
-                          <ServerStatusBadge status={server.connectionStatus} source={server.connectionSource} />
+                          <ServerStatusBadge status={server.connectionStatus} />
                         </div>
                         <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
                           {server.public_ip || server.hostname || 'Chưa có IP'} •{' '}
@@ -317,7 +336,7 @@ export function DashboardPage() {
                     <div className="flex items-center justify-between gap-4 sm:justify-end">
                       <div className="text-right text-xs text-slate-500 dark:text-slate-400">
                         <p>{server.cpu_cores ? `${server.cpu_cores} vCPU` : '—'} • {formatBytes(server.total_ram_bytes)}</p>
-                        <p className="text-[11px]">{formatRelativeTime(server.last_seen_at)}</p>
+                        <p className="text-[11px]">{formatRelativeTime(server.lastContactAt ?? server.last_seen_at)}</p>
                       </div>
                       <button
                         type="button"
@@ -343,18 +362,23 @@ export function DashboardPage() {
                   Tài nguyên chi tiết
                 </h2>
               </div>
-              <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                Để tránh làm phiền Agent khi không sử dụng, VPSHub chỉ thu thập thông số CPU, RAM và Disk trực tiếp khi bạn mở trang chi tiết của từng VPS hoặc nhấn Làm mới.
-              </p>
-              <div className="mt-4">
-                <Link
-                  to="/servers"
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400"
-                >
-                  <span>Chọn VPS để xem tài nguyên</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </div>
+              {resourceServers.length === 0 ? <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{serversQuery.isPending ? 'Đang tải VPS…' : serversQuery.isError ? 'Không tải được dữ liệu VPS.' : 'Chưa có VPS để hiển thị tài nguyên.'}</p> :
+                <ul className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
+                  {resourceServers.map((server, index) => {
+                    const query = metricsQueries[index];
+                    const metric = query.data;
+                    const old = metric && (server.connectionStatus === 'OFFLINE' || server.connectionStatus === 'DISABLED' ||
+                      Date.now() - Date.parse(metric.collectedAt) >= 300_000);
+                    return <li key={server.id} className="space-y-1 py-2 text-xs first:pt-0">
+                      <Link className="break-words font-medium text-blue-600 hover:underline dark:text-blue-400" to={`/servers/${server.id}`}>{server.name}</Link>
+                      {query.isError && <p className="text-rose-700 dark:text-rose-300">Không tải được tài nguyên đã lưu.</p>}
+                      {metric ? <>
+                        <p>CPU {metric.cpu_usage.toFixed(1)}% · RAM {calcPercent(metric.ram_used_bytes, metric.ram_total_bytes)}% · Đĩa {calcPercent(metric.disk_used_bytes, metric.disk_total_bytes)}%</p>
+                        <p className="text-slate-500 dark:text-slate-400">{formatDateTime(metric.collectedAt)}{old ? ' · Dữ liệu cũ' : ''}</p>
+                      </> : !query.isError && <p className="text-slate-500 dark:text-slate-400">{query.isPending ? 'Đang tải…' : 'Chưa có snapshot tài nguyên.'}</p>}
+                    </li>;
+                  })}
+                </ul>}
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#0d1424]">
@@ -371,7 +395,7 @@ export function DashboardPage() {
                     <span>VPS trực tuyến</span>
                   </dt>
                   <dd className="rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-700 tabular-nums dark:bg-slate-800 dark:text-slate-300">
-                    {stats.online} / {total}
+                    {inventoryComplete ? `${stats.online} / ${total}` : '—'}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -379,7 +403,7 @@ export function DashboardPage() {
                     <Server className="h-3.5 w-3.5" />
                     <span>Hệ điều hành phổ biến</span>
                   </dt>
-                  <dd className="font-medium text-slate-700 dark:text-slate-300">{stats.topOsLabel}</dd>
+                  <dd className="font-medium text-slate-700 dark:text-slate-300">{inventoryComplete ? stats.topOsLabel : '—'}</dd>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
@@ -387,7 +411,7 @@ export function DashboardPage() {
                     <span>Tổng RAM đã đồng bộ</span>
                   </dt>
                   <dd className="font-medium text-slate-700 tabular-nums dark:text-slate-300">
-                    {stats.totalRamLabel}
+                    {inventoryComplete ? stats.totalRamLabel : '—'}
                   </dd>
                 </div>
               </dl>
@@ -437,15 +461,15 @@ export function DashboardPage() {
               </Link>
             </div>
 
-            <div className="mt-4 rounded-lg border border-dashed border-slate-200 px-4 py-8 text-center dark:border-slate-800">
-              <Activity className="mx-auto h-5 w-5 text-slate-400" />
-              <p className="mt-2 text-xs font-medium text-slate-700 dark:text-slate-300">
-                API nhật ký toàn cục chưa khả dụng
-              </p>
-              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Bạn có thể xem lịch sử tác vụ của từng máy chủ trong trang chi tiết VPS.
-              </p>
-            </div>
+            {activityQuery.isPending ? <p role="status" className="mt-4 text-xs text-slate-500">Đang tải hoạt động…</p> :
+              activityQuery.isError ? <p role="alert" className="mt-4 text-xs text-rose-700 dark:text-rose-300">{getApiErrorMessage(activityQuery.error, 'Không thể tải hoạt động gần đây.')}</p> :
+              !activityQuery.data.items.length ? <p className="mt-4 text-xs text-slate-500 dark:text-slate-400">Chưa có hoạt động.</p> :
+              <ul className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
+                {activityQuery.data.items.map((row) => <li key={row.id} className="flex justify-between gap-3 py-2 text-xs">
+                  <div className="min-w-0"><p className="font-medium">{auditActionLabel(row.action)}</p><p className="break-words text-slate-500 dark:text-slate-400">{row.serverName ?? 'Tài khoản'} · {auditStatusLabel[row.status]}</p></div>
+                  <time dateTime={row.createdAt} title={formatDateTime(row.createdAt)} className="shrink-0 text-slate-500 dark:text-slate-400">{formatRelativeTime(row.createdAt)}</time>
+                </li>)}
+              </ul>}
           </section>
         </div>
       </div>

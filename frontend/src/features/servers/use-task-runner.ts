@@ -1,134 +1,110 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getApiErrorMessage } from '../../services/api';
 import { getServerTask, refreshServerAction } from '../../services/servers';
-import type { AgentAction, AgentTask, TaskStatus } from '../../types/api';
+import type { AgentAction, AgentTask } from '../../types/api';
 
-const TERMINAL_STATUSES = new Set<TaskStatus>(['SUCCESS', 'FAILED', 'TIMEOUT', 'CANCELLED', 'UNKNOWN']);
-const BACKOFF_MS = [2000, 3000, 5000, 8000, 12000, 15000];
-const MAX_WAIT_MS = 300_000;
+const delays = [2000, 3000, 5000, 8000, 12000, 15000, 30000];
+const maxWait = 300_000;
+const terminal = (task: AgentTask) => task.status !== 'PENDING' && task.status !== 'RUNNING';
+type Run = { controller: AbortController; deadline: number; step: number; task?: AgentTask; polling: boolean };
 
-type UseTaskRunnerOptions = {
+export function useTaskRunner({ serverId, onFinish, onRequestError }: {
   serverId: string;
-  onSuccess?: (task: AgentTask) => void;
-};
-
-export function useTaskRunner({ serverId, onSuccess }: UseTaskRunnerOptions) {
+  onFinish: (task: AgentTask) => void;
+  onRequestError?: (error: unknown) => void;
+}) {
   const [task, setTask] = useState<AgentTask | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [timedOutClient, setTimedOutClient] = useState(false);
-
-  const timerRef = useRef<number | null>(null);
-  const stepRef = useRef(0);
-  const startedAtRef = useRef(0);
-  const activeTaskRef = useRef<AgentTask | null>(null);
-  const mountedRef = useRef(true);
-  const onSuccessRef = useRef(onSuccess);
-  onSuccessRef.current = onSuccess;
-
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
-  const schedulePoll = useCallback(
-    (targetServerId: string, taskId: string) => {
-      clearTimer();
-      if (document.visibilityState === 'hidden') return;
-
-      const delay = BACKOFF_MS[Math.min(stepRef.current, BACKOFF_MS.length - 1)];
-      timerRef.current = window.setTimeout(async () => {
-        if (!mountedRef.current || document.visibilityState === 'hidden') return;
-
-        if (Date.now() - startedAtRef.current > MAX_WAIT_MS) {
-          setTimedOutClient(true);
-          activeTaskRef.current = null;
-          return;
-        }
-
-        try {
-          const updated = await getServerTask(targetServerId, taskId);
-          if (!mountedRef.current) return;
-          setTask(updated);
-
-          if (TERMINAL_STATUSES.has(updated.status)) {
-            activeTaskRef.current = null;
-            if (updated.status === 'SUCCESS') {
-              onSuccessRef.current?.(updated);
-            }
-            return;
-          }
-
-          activeTaskRef.current = updated;
-          stepRef.current += 1;
-          schedulePoll(targetServerId, taskId);
-        } catch (err) {
-          if (!mountedRef.current) return;
-          setError(getApiErrorMessage(err, 'Không thể kiểm tra trạng thái tác vụ.'));
-          activeTaskRef.current = null;
-        }
-      }, delay);
-    },
-    [clearTimer],
-  );
+  const [status, setStatus] = useState<'idle' | 'requesting' | 'tracking' | 'stopped' | 'expired'>('idle');
+  const active = useRef<Run | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const callbacks = useRef({ onFinish, onRequestError });
+  callbacks.current = { onFinish, onRequestError };
 
   useEffect(() => {
-    mountedRef.current = true;
-    const handleVisibility = () => {
-      const current = activeTaskRef.current;
-      if (document.visibilityState === 'visible' && current && !TERMINAL_STATUSES.has(current.status)) {
-        schedulePoll(current.server_id, current.id);
-      } else if (document.visibilityState === 'hidden') {
-        clearTimer();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
+    function visibility() {
+      window.clearTimeout(timer.current);
+      if (active.current) schedule(active.current);
+    }
+    document.addEventListener('visibilitychange', visibility);
     return () => {
-      mountedRef.current = false;
-      clearTimer();
-      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('visibilitychange', visibility);
+      window.clearTimeout(timer.current);
+      active.current?.controller.abort();
+      active.current = null;
     };
-  }, [clearTimer, schedulePoll]);
+  }, [serverId]);
 
-  const trigger = useCallback(
-    async (action: AgentAction) => {
-      clearTimer();
-      setError(null);
-      setTimedOutClient(false);
-      stepRef.current = 0;
-      startedAtRef.current = Date.now();
+  function finish(run: Run, updated: AgentTask) {
+    run.task = updated;
+    setTask(updated);
+    if (terminal(updated)) {
+      active.current = null;
+      setStatus('idle');
+      callbacks.current.onFinish(updated);
+    } else {
+      setStatus('tracking');
+      schedule(run);
+    }
+  }
 
-      try {
-        const queued = await refreshServerAction(serverId, action);
-        if (!mountedRef.current) return null;
-        setTask(queued);
+  function schedule(run: Run) {
+    window.clearTimeout(timer.current);
+    if (!run.task || run.polling || document.visibilityState === 'hidden') return;
+    const remaining = run.deadline - Date.now();
+    if (remaining <= 0) {
+      active.current = null;
+      setStatus('expired');
+      return;
+    }
+    timer.current = window.setTimeout(() => {
+      if (active.current !== run || document.visibilityState === 'hidden') return;
+      if (Date.now() >= run.deadline) schedule(run);
+      else void poll(run);
+    }, Math.min(remaining, delays[Math.min(run.step, delays.length - 1)]));
+  }
 
-        if (TERMINAL_STATUSES.has(queued.status)) {
-          activeTaskRef.current = null;
-          if (queued.status === 'SUCCESS') onSuccessRef.current?.(queued);
-          return queued;
-        }
+  async function poll(run: Run) {
+    run.polling = true;
+    try {
+      const next = await getServerTask(serverId, run.task!.id, run.controller.signal);
+      if (active.current !== run) return;
+      run.polling = false;
+      run.step += 1;
+      finish(run, next);
+    } catch (err) {
+      if (active.current !== run) return;
+      active.current = null;
+      setStatus('idle');
+      setError(getApiErrorMessage(err, 'Không thể kiểm tra trạng thái tác vụ.'));
+    }
+  }
 
-        activeTaskRef.current = queued;
-        schedulePoll(serverId, queued.id);
-        return queued;
-      } catch (err) {
-        if (!mountedRef.current) return null;
-        setError(getApiErrorMessage(err, 'Không thể gửi yêu cầu tới Agent.'));
-        activeTaskRef.current = null;
-        return null;
-      }
-    },
-    [clearTimer, schedulePoll, serverId],
-  );
+  async function trigger(action: AgentAction) {
+    if (active.current) return;
+    const run = { controller: new AbortController(), deadline: Date.now() + maxWait, step: 0, polling: false };
+    active.current = run;
+    setTask(null);
+    setError(null);
+    setStatus('requesting');
+    try {
+      const queued = await refreshServerAction(serverId, action, run.controller.signal);
+      if (active.current === run) finish(run, queued);
+    } catch (err) {
+      if (active.current !== run) return;
+      active.current = null;
+      setStatus('idle');
+      setError(getApiErrorMessage(err, 'Không thể gửi yêu cầu thu thập tới Agent.'));
+      callbacks.current.onRequestError?.(err);
+    }
+  }
 
-  const stop = useCallback(() => {
-    clearTimer();
-    activeTaskRef.current = null;
-  }, [clearTimer]);
+  function stop() {
+    window.clearTimeout(timer.current);
+    active.current?.controller.abort();
+    active.current = null;
+    setStatus('stopped');
+  }
 
-  const isRunning = Boolean(task && !TERMINAL_STATUSES.has(task.status) && !timedOutClient && !error);
-
-  return { task, isRunning, error, timedOutClient, trigger, stop };
+  return { task, error, status, trigger, stop, isRunning: status === 'requesting' || status === 'tracking', timedOutClient: status === 'expired' };
 }

@@ -19,9 +19,16 @@ type Spec struct {
 
 type Executor map[string]Spec
 
-func New() Executor {
+func New(version string) Executor {
 	return Executor{
-		"SYSTEM_INFO":     {15 * time.Second, collector.SystemInfo},
+		"SYSTEM_INFO": {15 * time.Second, func(ctx context.Context) (any, error) {
+			result, err := collector.SystemInfo(ctx)
+			if err != nil {
+				return nil, err
+			}
+			result.(map[string]any)["agentVersion"] = version
+			return result, nil
+		}},
 		"GET_METRICS":     {15 * time.Second, collector.Metrics},
 		"LIST_PROCESSES":  {15 * time.Second, collector.Processes},
 		"LIST_PORTS":      {15 * time.Second, collector.Ports},
@@ -52,6 +59,9 @@ func (e Executor) Execute(parent context.Context, task client.Task) client.Resul
 	if err != nil || ctx.Err() != nil {
 		result.ErrorCode = "COLLECTION_FAILED"
 		return result
+	}
+	if fields, ok := data.(map[string]any); ok {
+		fields["collectedAt"] = time.Now().UTC().Format(time.RFC3339)
 	}
 	// Bound serialization before attempting delivery. Collectors expose only their typed fields.
 	encoded, err := json.Marshal(data)

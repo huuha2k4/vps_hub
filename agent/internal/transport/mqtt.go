@@ -26,9 +26,10 @@ type EventBackend interface {
 }
 
 type EventRunner struct {
-	Backend EventBackend
-	Execute Execute
-	Logger  *slog.Logger
+	CachePath string
+	Backend   EventBackend
+	Execute   Execute
+	Logger    *slog.Logger
 }
 
 var (
@@ -177,6 +178,9 @@ func (r EventRunner) Run(ctx context.Context, agentID, credential string, initia
 				if cfg.BrokerURL != "" {
 					settings := cfg
 					current.Store(&settings)
+					if SaveMQTT(r.CachePath, cfg) != nil {
+						r.Logger.Warn("could not persist MQTT settings")
+					}
 				}
 			}
 			wasConnected := false

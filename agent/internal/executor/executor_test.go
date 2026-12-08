@@ -9,7 +9,7 @@ import (
 )
 
 func TestTimeoutAndAllowlist(t *testing.T) {
-	e := New()
+	e := New("0.3.0")
 	result := e.Execute(context.Background(), client.Task{Action: "SHELL", Payload: []byte("{}"), TimeoutSeconds: 5})
 	if result.ErrorCode != "UNSUPPORTED_ACTION" {
 		t.Fatal("unexpected action was accepted")

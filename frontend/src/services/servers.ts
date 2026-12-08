@@ -9,6 +9,7 @@ import type {
   ResultOk,
   ServerItem,
   ServerMetrics,
+  ServerSnapshots,
 } from '../types/api';
 import { api } from './api';
 
@@ -24,9 +25,9 @@ export type ServerPatchInput = {
   provider?: string;
 };
 
-export async function listServers(page = 1, limit = 20) {
+export async function listServers(page = 1, limit = 20, signal?: AbortSignal) {
   const { data } = await api.get<ApiSuccess<PageResult<ServerItem>>>('/servers', {
-    params: { page, limit },
+    params: { page, limit }, signal,
   });
   return data.data;
 }
@@ -66,13 +67,13 @@ export async function revokeServerAgent(id: string) {
   return data.data;
 }
 
-export async function getServerMetrics(id: string) {
-  const { data } = await api.get<ApiSuccess<ServerMetrics | null>>(`/servers/${id}/metrics`);
+export async function getServerMetrics(id: string, signal?: AbortSignal) {
+  const { data } = await api.get<ApiSuccess<ServerMetrics | null>>(`/servers/${id}/metrics`, { signal });
   return data.data;
 }
 
-export async function refreshServerAction(id: string, action: AgentAction) {
-  const { data } = await api.post<ApiSuccess<AgentTask>>(`/servers/${id}/refresh`, { action });
+export async function refreshServerAction(id: string, action: AgentAction, signal?: AbortSignal) {
+  const { data } = await api.post<ApiSuccess<AgentTask>>(`/servers/${id}/refresh`, { action }, { signal });
   return data.data;
 }
 
@@ -83,7 +84,12 @@ export async function listServerTasks(id: string, page = 1, limit = 20) {
   return data.data;
 }
 
-export async function getServerTask(id: string, taskId: string) {
-  const { data } = await api.get<ApiSuccess<AgentTask>>(`/servers/${id}/tasks/${taskId}`);
+export async function getServerTask(id: string, taskId: string, signal?: AbortSignal) {
+  const { data } = await api.get<ApiSuccess<AgentTask>>(`/servers/${id}/tasks/${taskId}`, { signal });
+  return data.data;
+}
+
+export async function getServerSnapshots(id: string, signal?: AbortSignal) {
+  const { data } = await api.get<ApiSuccess<ServerSnapshots>>(`/servers/${id}/snapshots`, { signal });
   return data.data;
 }

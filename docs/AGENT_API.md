@@ -15,7 +15,7 @@ Khi cần claim hoặc reconcile trong chế độ MQTT, Agent gửi `{"version"
 | POST `/tasks/poll` | Body trống hoặc `{version}` | 200 `{task,pollIntervalSeconds,nextPollAfterSeconds,mode}` |
 | POST `/tasks/:id/result` | `{leaseToken,status,result? ,errorCode?}` | 200 `{ok:true}` |
 | POST `/revoke` | Body trống | 200 `{ok:true}` |
-| GET `/version` | Không có body | 200 `{latestVersion,protocolVersion:1,automaticUpdates:false}` |
+| GET `/version` | Không có body | 200 `{latestVersion,minimumVersion,releaseNotesUrl,protocolVersion:1,automaticUpdates:false}` |
 
 Token đăng ký hết hạn sau 15 phút và tiêu thụ một lần trong transaction. Poll trả `task:null` khi rảnh. Task có `id,action,payload,timeoutSeconds,leaseToken,leaseExpiresAt`. Payload cho cả năm action là `{}`. Các deadline dùng ISO 8601. Version là semver dạng đơn giản và được cập nhật qua poll hoặc heartbeat.
 

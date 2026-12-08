@@ -1,12 +1,12 @@
-import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, HttpCode, Inject, Injectable,
+import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, HttpCode, Injectable,
   Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { CurrentUser, Public, RateLimit, type AuthRequest, type Principal } from '../../common/decorators/auth';
 import { apiError } from '../../common/filters/api-error';
-import { ENV, type Env } from '../../config/env';
-import { actions, agentTokenPattern, AgentPollDto, AgentPresenceDto, AgentResultDto, PageDto, RefreshServerDto, RegisterAgentDto,
-  ServerDto, ServerPatchDto } from './contracts';
+import { actions, agentTokenPattern, AgentHeartbeatDto, AgentPageDto, AgentPollDto, AgentPresenceDto, AgentResultDto, PageDto, RefreshServerDto, RegisterAgentDto,
+  ServerDto, ServerPatchDto, TaskPageDto } from './contracts';
+import { AgentRelease } from './agent-release';
 import { FleetService } from './fleet.service';
 import { AgentState } from './agent-state';
 import { AgentTransport } from './agent-transport';
@@ -89,6 +89,11 @@ export class ServersController {
     return this.fleet.metrics(user.id, id);
   }
 
+  @Get(':id/snapshots')
+  snapshots(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return this.fleet.snapshots(user.id, id);
+  }
+
   @Post(':id/refresh')
   @HttpCode(202)
   @ApiBody({ schema: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: [...actions] } } } })
@@ -97,7 +102,7 @@ export class ServersController {
   }
 
   @Get(':id/tasks')
-  tasks(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: PageDto) {
+  tasks(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: TaskPageDto) {
     return this.fleet.tasks(user.id, id, query);
   }
 
@@ -107,12 +112,24 @@ export class ServersController {
   }
 }
 
+@ApiTags('Agents')
+@ApiBearerAuth()
+@Controller('agents')
+export class AgentsController {
+  constructor(private readonly fleet: FleetService) {}
+
+  @Get()
+  list(@CurrentUser() user: Principal, @Query() query: AgentPageDto) {
+    return this.fleet.listAgents(user.id, query);
+  }
+}
+
 @ApiTags('Agent')
 @Public()
 @Controller('agent')
 export class AgentController {
   constructor(private readonly fleet: FleetService, private readonly transport: AgentTransport,
-    private readonly state: AgentState, @Inject(ENV) private readonly env: Env) {}
+    private readonly state: AgentState, private readonly release: AgentRelease) {}
 
   private async withTransport<T>(response: Response, operation: () => Promise<T>) {
     try {
@@ -137,7 +154,8 @@ export class AgentController {
   @HttpCode(200)
   @UseGuards(AgentGuard)
   @ApiBearerAuth('agent')
-  heartbeat(@Req() request: AgentRequest, @Body() input: AgentPresenceDto, @Res({ passthrough: true }) response: Response) {
+  heartbeat(@Req() request: AgentRequest, @Body() input: AgentHeartbeatDto, @Res({ passthrough: true }) response: Response) {
+    if (input?.startup) return this.fleet.startup(request.agentHash, input.version);
     return this.withTransport(response, () => this.transport.heartbeat(request.agentHash, input?.version));
   }
 
@@ -183,6 +201,6 @@ export class AgentController {
 
   @Get('version')
   version() {
-    return { latestVersion: this.env.agentReleaseVersion ?? null, protocolVersion: 1, automaticUpdates: false };
+    return this.release.publicMetadata();
   }
 }

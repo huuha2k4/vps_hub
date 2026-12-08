@@ -42,7 +42,9 @@ async function checkPagination({ call, local, functionUrl, identity, password })
       for (const input of inputs) {
         const actual = await call(input, { at: functionUrl, access });
         assert.equal(actual.status, status, `Vercel ${input}`);
-        assert.deepEqual(actual.data ?? actual.error, direct.data ?? direct.error, `Vercel ${input}`);
+        const comparable = (value) => value.items ? { ...value,
+          items: value.items.map(({ connectionCheckedAt, ...item }) => item) } : value;
+        assert.deepEqual(comparable(actual.data ?? actual.error), comparable(direct.data ?? direct.error), `Vercel ${input}`);
       }
     }
   }

@@ -6,6 +6,7 @@ import { AuthField } from '../components/auth-field';
 import { VpsHubLogo } from '../components/vpshub-logo';
 import { useRestoreSession } from '../features/auth/use-restore-session';
 import { getApiErrorMessage, loginSession } from '../services/api';
+import { clearAccountQueries } from '../app/query-client';
 
 const REMEMBER_KEY = 'vpshub-remember-identifier';
 
@@ -36,6 +37,7 @@ export function LoginPage() {
       } else {
         window.localStorage.removeItem(REMEMBER_KEY);
       }
+      clearAccountQueries(queryClient);
       queryClient.setQueryData(['auth', 'session'], data.user);
       navigate('/dashboard', { replace: true });
     },

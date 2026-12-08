@@ -3,13 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ENV, type Env } from '../../config/env';
 import { Database } from '../../database/database.module';
-import { Prisma, type agent_tasks, type servers } from '../../generated/prisma/client';
+import { Prisma, type agent_tasks, type agents, type servers } from '../../generated/prisma/client';
 import { apiError } from '../../common/filters/api-error';
 import { hashToken, newRefreshToken } from '../../common/utils/credentials';
-import { actions, requireResult, supportedAction, taskTimeout, type Action, type AgentResultDto,
-  type PageDto, type RegisterAgentDto, type ServerDto, type ServerPatchDto } from './contracts';
+import { actions, publicAddress, requireResult, supportedAction, taskTimeout, type Action, type AgentResultDto,
+  type AgentPageDto, type PageDto, type RegisterAgentDto, type ServerDto, type ServerPatchDto, type TaskPageDto } from './contracts';
 import { AgentState, type AgentIdentity, type ConnectionStatus } from './agent-state';
 import { MqttBroker } from './mqtt-broker';
+import { AgentRelease } from './agent-release';
+import { compareVersions } from '../../common/utils/agent-version';
 
 type Tx = Prisma.TransactionClient;
 const agentFields = { id: true, server_id: true, version: true, status: true,
@@ -20,6 +22,15 @@ const invalidToken = () => apiError(401, 'INVALID_REGISTRATION_TOKEN', 'Mã đă
 const invalidLease = () => apiError(409, 'INVALID_TASK_LEASE', 'Lượt thực thi đã hết hạn hoặc không hợp lệ.');
 const openTasks = ['PENDING', 'RUNNING'];
 const heartbeatSeconds = 300;
+const queueLifetimeMs = 10 * 60_000;
+const heartbeatFreshMs = 900_000;
+const agentPresenceFields = { ...agentFields, token_hash: true } as const;
+type PresenceAgent = Pick<agents, keyof typeof agentPresenceFields>;
+type Presence = { status: ConnectionStatus; seen: Date | null };
+const snapshotFreshMs: Record<Action, number> = {
+  SYSTEM_INFO: 24 * 3600_000, GET_METRICS: 5 * 60_000, LIST_PROCESSES: 5 * 60_000, LIST_PORTS: 5 * 60_000,
+  DETECT_SOFTWARE: 24 * 3600_000,
+};
 
 function publicServer(server: servers, presence?: { status: ConnectionStatus; seen: Date | null }, optimized = false) {
   const { total_ram_bytes, ...fields } = server;
@@ -37,7 +48,10 @@ function publicServer(server: servers, presence?: { status: ConnectionStatus; se
 
 function publicTask(task: agent_tasks) {
   const { lease_token: _secret, ...fields } = task;
-  return fields;
+  const queueExpiresAt = supportedAction(task.action) ? new Date(task.created_at.getTime() + queueLifetimeMs) : null;
+  const expired = task.status === 'PENDING' && queueExpiresAt && queueExpiresAt.getTime() <= Date.now();
+  return { ...fields, queueExpiresAt, ...(expired ? { status: 'TIMEOUT', error_message: 'TASK_QUEUE_EXPIRED',
+    completed_at: queueExpiresAt } : {}) };
 }
 
 function pageResult<T>(items: T[], query: PageDto, total: number) {
@@ -47,21 +61,72 @@ function pageResult<T>(items: T[], query: PageDto, total: number) {
 @Injectable()
 export class FleetService {
   private readonly serversTable: Prisma.Sql;
+  private readonly tasksTable: Prisma.Sql;
 
   constructor(private readonly db: Database, @Inject(ENV) private readonly env: Env, private readonly state: AgentState,
-    private readonly mqtt: MqttBroker) {
+    private readonly mqtt: MqttBroker, private readonly release: AgentRelease) {
     this.serversTable = Prisma.raw(`"${env.databaseSchema}"."servers"`);
+    this.tasksTable = Prisma.raw(`"${env.databaseSchema}"."agent_tasks"`);
+  }
+
+  private connection(server: Pick<servers, 'status' | 'last_seen_at' | 'updated_at'>, agent?: PresenceAgent, presence?: Presence,
+    broker?: 'ONLINE' | 'OFFLINE' | 'UNKNOWN', brokerAt?: Date) {
+    const now = new Date();
+    const lastContactAt = [presence?.seen, agent?.last_seen_at ?? (!agent ? server.last_seen_at : null)]
+      .reduce<Date | null>((recent, value) => value && (!recent || value > recent) ? value : recent, null);
+    const pgFresh = agent?.last_seen_at && now.getTime() - agent.last_seen_at.getTime() <= heartbeatFreshMs;
+    let connectionStatus: ConnectionStatus = 'UNKNOWN';
+    let connectionSource: 'REGISTRY' | 'MQTT' | 'REDIS' | 'POSTGRES' | 'NONE' = 'NONE';
+    let observedTransport: 'MQTT' | 'REDIS' | 'POSTGRES' | null = null;
+    let connectionUpdatedAt: Date | null = null;
+    if (server.status === 'DISABLED' || (agent && agent.status !== 'ACTIVE')) {
+      connectionStatus = 'DISABLED'; connectionSource = 'REGISTRY'; connectionUpdatedAt = agent?.revoked_at ?? server.updated_at;
+    } else if (server.status === 'PENDING' || (!agent && server.status === 'OFFLINE')) {
+      connectionStatus = server.status; connectionSource = 'REGISTRY'; connectionUpdatedAt = server.updated_at;
+    } else if (broker === 'ONLINE') {
+      connectionStatus = 'ONLINE'; connectionSource = 'MQTT'; observedTransport = 'MQTT'; connectionUpdatedAt = brokerAt ?? now;
+    } else if (presence?.status === 'ONLINE') {
+      connectionStatus = 'ONLINE'; connectionSource = 'REDIS'; observedTransport = 'REDIS'; connectionUpdatedAt = presence.seen;
+    } else if (pgFresh && !this.state.enabled && !this.mqtt.enabled) {
+      connectionStatus = 'ONLINE'; connectionSource = 'POSTGRES'; connectionUpdatedAt = agent.last_seen_at;
+      observedTransport = 'POSTGRES';
+    } else if (broker === 'OFFLINE' || (!this.mqtt.enabled && (presence?.status === 'OFFLINE' || (!this.state.enabled && agent?.last_seen_at)))) {
+      connectionStatus = 'OFFLINE';
+      connectionSource = broker === 'OFFLINE' ? 'MQTT' : presence?.status === 'OFFLINE' ? 'REDIS' : 'POSTGRES';
+      connectionUpdatedAt = broker === 'OFFLINE' ? brokerAt ?? now : new Date((lastContactAt?.getTime() ?? 0) +
+        (connectionSource === 'REDIS' ? this.state.presenceSeconds * 1000 : heartbeatFreshMs));
+    }
+    return { connectionStatus, connectionSource, lastContactAt, connectionUpdatedAt, connectionCheckedAt: now,
+      configuredTransport: this.env.agentTransport.toUpperCase(), observedTransport,
+      canRefresh: Boolean(agent?.status === 'ACTIVE' && (connectionStatus === 'ONLINE' || connectionStatus === 'UNKNOWN')) };
+  }
+
+  private async detailConnection(server: servers, agent: PresenceAgent | null) {
+    const active = agent?.status === 'ACTIVE' && server.status !== 'DISABLED' ? agent : null;
+    const [presence, broker] = await Promise.all([
+      this.state.presence(active ? [active.token_hash] : []),
+      active && this.mqtt.enabled ? this.mqtt.connected(active.id, active.token_hash) : undefined,
+    ]);
+    return this.connection(server, agent ?? undefined, presence.get(active?.token_hash ?? ''), broker);
   }
 
   private async serverViews(rows: servers[]) {
-    if (!this.state.enabled || !rows.length) return rows.map((server) => publicServer(server));
+    if (!rows.length) return [];
     const agents = await this.db.agents.findMany({
       where: { server_id: { in: rows.map(({ id }) => id) }, status: 'ACTIVE', revoked_at: null },
-      select: { token_hash: true, server_id: true },
+      select: agentPresenceFields,
     });
-    const byServer = new Map(agents.map((agent) => [agent.server_id, agent.token_hash]));
-    const presence = await this.state.presence(agents.map(({ token_hash }) => token_hash));
-    return rows.map((server) => publicServer(server, presence.get(byServer.get(server.id) ?? ''), byServer.has(server.id)));
+    const byServer = new Map(agents.map((agent) => [agent.server_id, agent]));
+    const [presence, broker] = await Promise.all([
+      this.state.presence(agents.map(({ token_hash }) => token_hash)), this.mqtt.batchPresence(agents),
+    ]);
+    return rows.map((server) => {
+      const agent = byServer.get(server.id);
+      const evidence = presence.get(agent?.token_hash ?? '');
+      const brokerEvidence = broker.get(agent?.id ?? '');
+      const connection = this.connection(server, agent, evidence, brokerEvidence?.status, brokerEvidence?.at);
+      return { ...publicServer(server, { status: connection.connectionStatus, seen: connection.lastContactAt }, this.state.enabled), ...connection };
+    });
   }
 
   private async owned(client: Tx, userId: string, id: string) {
@@ -100,7 +165,7 @@ export class FleetService {
     await this.audit(tx, server, 'AGENT_REGISTRATION_TOKEN_CREATED', 'USER');
     return {
       registrationToken, expiresAt,
-      installCommand: `curl -fsSL ${this.env.agentInstallScript} -o /tmp/vpshub-install.sh && sudo sh /tmp/vpshub-install.sh`,
+      installCommand: this.release.command(),
     };
   }
 
@@ -123,14 +188,10 @@ export class FleetService {
   }
 
   async get(userId: string, id: string) {
-    const server = (await this.serverViews([await this.owned(this.db, userId, id)]))[0];
-    if (!this.mqtt.enabled || server.status === 'DISABLED' || server.status === 'PENDING') return server;
-    const agent = await this.db.agents.findFirst({ where: { server_id: id, status: 'ACTIVE', revoked_at: null },
-      select: { id: true, token_hash: true } });
-    if (!agent) return server;
-    const connectionStatus = await this.mqtt.connected(agent.id, agent.token_hash);
-    return { ...server, connectionStatus, connectionSource: 'MQTT',
-      status: connectionStatus === 'UNKNOWN' ? server.status : connectionStatus };
+    const server = await this.owned(this.db, userId, id);
+    const agent = await this.db.agents.findFirst({ where: { server_id: id, status: 'ACTIVE', revoked_at: null }, select: agentPresenceFields });
+    const connection = await this.detailConnection(server, agent);
+    return { ...publicServer(server, { status: connection.connectionStatus, seen: connection.lastContactAt }), ...connection };
   }
 
   async patch(userId: string, id: string, input: ServerPatchDto) {
@@ -186,21 +247,45 @@ export class FleetService {
   }
 
   async getAgent(userId: string, id: string) {
-    await this.owned(this.db, userId, id);
+    const server = await this.owned(this.db, userId, id);
     const agent = await this.db.agents.findFirst({ where: { server_id: id },
       orderBy: [{ revoked_at: { sort: 'desc', nulls: 'first' } }, { installed_at: 'desc' }, { id: 'desc' }],
-      select: { ...agentFields, token_hash: true } });
+      select: agentPresenceFields });
     if (!agent) return null;
     const { token_hash, ...fields } = agent;
-    if (this.mqtt.enabled && agent.status === 'ACTIVE') {
-      return { ...fields, connectionStatus: await this.mqtt.connected(agent.id, token_hash), connectionSource: 'MQTT' };
+    const [connection, release] = await Promise.all([this.detailConnection(server, agent), this.release.metadata()]);
+    return { ...fields, ...connection, last_seen_at: connection.lastContactAt, architecture: server.architecture,
+      ...this.release.status(agent.version, release) };
+  }
+
+  async listAgents(userId: string, query: AgentPageDto) {
+    const search = query.search;
+    const where: Prisma.agentsWhereInput = { servers: { user_id: userId }, ...(search ? { OR: [
+      { servers: { name: { contains: search, mode: 'insensitive' } } }, { version: { contains: search, mode: 'insensitive' } },
+      ...(/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(search) ? [{ id: search }] : []),
+    ] } : {}) };
+    const skip = (query.page - 1) * query.limit;
+    const [rows, total] = await this.db.$transaction([
+      this.db.agents.findMany({ where, ...(query.status ? {} : { skip, take: query.limit }),
+        select: { ...agentPresenceFields, servers: { select: { name: true, status: true, last_seen_at: true, updated_at: true, architecture: true } } },
+        orderBy: [{ installed_at: 'desc' }, { id: 'desc' }] }),
+      this.db.agents.count({ where }),
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const [release, broker] = await Promise.all([rows.length ? this.release.metadata() : { latestVersion: null, releaseNotesUrl: null },
+      this.mqtt.batchPresence(rows.filter(agent => agent.status === 'ACTIVE'))]);
+    const items = [];
+    for (let start = 0; start < rows.length; start += 100) {
+      const batch = rows.slice(start, start + 100);
+      const presence = await this.state.presence(batch.filter(agent => agent.status === 'ACTIVE').map(agent => agent.token_hash));
+      for (const { servers: server, token_hash, ...agent } of batch) {
+        const evidence = broker.get(agent.id);
+        const connection = this.connection(server, { ...agent, token_hash }, presence.get(token_hash), evidence?.status, evidence?.at);
+        if (query.status && query.status !== connection.connectionStatus) continue;
+        items.push({ ...agent, serverName: server.name, architecture: server.architecture, ...connection,
+          last_seen_at: connection.lastContactAt, ...this.release.status(agent.version, release) });
+      }
     }
-    const presence = this.state.enabled && agent.status === 'ACTIVE'
-      ? (await this.state.presence([token_hash])).get(token_hash) : undefined;
-    const connectionStatus = agent.status !== 'ACTIVE' ? 'DISABLED'
-      : this.state.enabled ? presence?.status ?? 'UNKNOWN'
-        : agent.last_seen_at && Date.now() - agent.last_seen_at.getTime() <= 900_000 ? 'ONLINE' : 'OFFLINE';
-    return { ...fields, connectionStatus, last_seen_at: presence?.seen ?? fields.last_seen_at };
+    return query.status ? pageResult(items.slice(skip, skip + query.limit), query, items.length) : pageResult(items, query, total);
   }
 
   async revoke(userId: string, id: string) {
@@ -220,26 +305,50 @@ export class FleetService {
   }
 
   async enqueue(userId: string, id: string, action: Action) {
-    const { task, hash, agentId } = await this.db.$transaction(async (tx) => {
+    const server = await this.owned(this.db, userId, id);
+    const candidate = await this.db.agents.findFirst({ where: { server_id: id, status: 'ACTIVE', revoked_at: null }, select: agentPresenceFields });
+    if (!candidate || server.status === 'DISABLED') throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
+    const connection = await this.detailConnection(server, candidate);
+    if (connection.connectionStatus === 'OFFLINE') throw apiError(409, 'AGENT_OFFLINE', 'Agent đang ngoại tuyến.');
+    const { task, hash, agentId, created } = await this.db.$transaction(async (tx) => {
       const server = await this.lock(tx, id, userId);
       const agent = await tx.agents.findFirst({ where: { server_id: id, status: 'ACTIVE', revoked_at: null },
         select: { id: true, token_hash: true } });
-      if (server.status === 'DISABLED' || !agent) throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
-      const existing = await tx.agent_tasks.findFirst({ where: { server_id: id, action, status: { in: openTasks } } });
-      if (existing) return { task: publicTask(existing), hash: agent.token_hash, agentId: agent.id };
-      const task = await tx.agent_tasks.create({ data: {
-        server_id: id, requested_by: userId, action, agent_id: agent.id, max_attempts: 2, timeout_seconds: taskTimeout(action),
-      } });
-      await this.audit(tx, server, 'AGENT_TASK_QUEUED', 'USER', task.id, task.id);
-      return { task: publicTask(task), hash: agent.token_hash, agentId: agent.id };
+      if (server.status === 'DISABLED' || agent?.id !== candidate.id) throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
+      const { task, created } = await this.queueTask(tx, server, agent.id, action, 'USER');
+      return { task: publicTask(task), hash: agent.token_hash, agentId: agent.id, created };
     });
-    await Promise.all([this.state.signal(hash), this.mqtt.publish(agentId)]);
+    if (created) await Promise.all([this.state.signal(hash), this.mqtt.publish(agentId)]);
     return task;
   }
 
-  async tasks(userId: string, id: string, query: PageDto) {
+  private async expirePending(tx: Tx, serverId: string, agentId: string, now: Date) {
+    await tx.agent_tasks.updateMany({ where: { server_id: serverId, agent_id: agentId, status: 'PENDING',
+      action: { in: [...actions] }, created_at: { lte: new Date(now.getTime() - queueLifetimeMs) } },
+      data: { status: 'TIMEOUT', error_message: 'TASK_QUEUE_EXPIRED', completed_at: now } });
+  }
+
+  private async queueTask(tx: Tx, server: servers, agentId: string, action: Action, actor: 'USER' | 'AGENT') {
+    const now = new Date();
+    await this.expirePending(tx, server.id, agentId, now);
+    await tx.agent_tasks.updateMany({ where: { server_id: server.id, agent_id: agentId, action, status: 'RUNNING',
+      lease_expires_at: { lte: now }, created_at: { lte: new Date(now.getTime() - queueLifetimeMs) } },
+      data: { status: 'TIMEOUT', error_message: 'TASK_TIMEOUT', completed_at: now, lease_token: null, lease_expires_at: null } });
+    const existing = await tx.agent_tasks.findFirst({ where: { server_id: server.id, agent_id: agentId, action, status: { in: openTasks } } });
+    if (existing) return { task: existing, created: false };
+    const task = await tx.agent_tasks.create({ data: { server_id: server.id, requested_by: server.user_id,
+      action, agent_id: agentId, max_attempts: 2, timeout_seconds: taskTimeout(action) } });
+    await this.audit(tx, server, 'AGENT_TASK_QUEUED', actor, task.id, task.id);
+    return { task, created: true };
+  }
+
+  async tasks(userId: string, id: string, query: TaskPageDto) {
     await this.owned(this.db, userId, id);
-    const where = { server_id: id };
+    const stalePending = { status: 'PENDING', action: { in: [...actions] },
+      created_at: { lte: new Date(Date.now() - queueLifetimeMs) } };
+    const where: Prisma.agent_tasksWhereInput = { server_id: id, action: query.action,
+      ...(query.status === 'TIMEOUT' ? { OR: [{ status: 'TIMEOUT' }, stalePending] }
+        : { status: query.status, NOT: query.status === 'PENDING' ? stalePending : undefined }) };
     const [rows, total] = await this.db.$transaction([
       this.db.agent_tasks.findMany({ where, skip: (query.page - 1) * query.limit, take: query.limit,
         orderBy: [{ created_at: 'desc' }, { id: 'desc' }] }),
@@ -253,6 +362,29 @@ export class FleetService {
     const task = await this.db.agent_tasks.findFirst({ where: { id: taskId, server_id: id } });
     if (!task) throw apiError(404, 'TASK_NOT_FOUND', 'Không tìm thấy tác vụ.');
     return publicTask(task);
+  }
+
+  async snapshots(userId: string, id: string) {
+    await this.owned(this.db, userId, id);
+    const rows = await this.db.$queryRaw<Pick<agent_tasks, 'id' | 'action' | 'result' | 'status' | 'started_at' | 'completed_at'>[]>`
+      SELECT DISTINCT ON (action) id, action, result, status, started_at, completed_at
+      FROM ${this.tasksTable}
+      WHERE server_id = ${id}::uuid AND action IN (${Prisma.join(actions)}) AND status = 'SUCCESS' AND result IS NOT NULL
+      ORDER BY action, completed_at DESC NULLS LAST, id DESC`;
+    const byAction = new Map(rows.map(row => [row.action, row]));
+    const now = Date.now();
+    return Object.fromEntries(actions.map(action => {
+      const row = byAction.get(action);
+      if (!row) return [action, null];
+      const reported = row.result && typeof row.result === 'object' && !Array.isArray(row.result) ? row.result.collectedAt : null;
+      const reportedAt = typeof reported === 'string' ? new Date(reported) : null;
+      const agentTime = reportedAt && row.started_at && row.completed_at &&
+        reportedAt.getTime() >= row.started_at.getTime() - 120_000 && reportedAt <= row.completed_at ? reportedAt : null;
+      const collectedAt = agentTime ?? row.started_at ?? row.completed_at;
+      return [action, { taskId: row.id, status: row.status, collectedAt, receivedAt: row.completed_at,
+        stale: !collectedAt || now - collectedAt.getTime() >= snapshotFreshMs[action], staleAfterSeconds: snapshotFreshMs[action] / 1000,
+        collectedAtSource: agentTime ? 'AGENT' : row.started_at ? 'TASK_STARTED' : row.completed_at ? 'BACKEND_RECEIVED' : null, result: row.result }];
+    }));
   }
 
   async register(input: RegisterAgentDto) {
@@ -324,6 +456,18 @@ export class FleetService {
     return { ok: true };
   }
 
+  async startup(hash: string, version?: string) {
+    const identity = await this.authenticateHash(hash);
+    const queued = await this.db.$transaction(async (tx) => {
+      const { server, agent } = await this.current(tx, identity, hash);
+      const now = new Date();
+      await this.touch(tx, server, agent, now, version);
+      return this.queueTask(tx, server, agent.id, 'SYSTEM_INFO', 'AGENT');
+    });
+    if (queued.created) await this.state.signal(hash);
+    return { ok: true };
+  }
+
   async selfRevoke(identity: AgentIdentity) {
     const hashes = await this.db.$transaction(async (tx) => {
       const { server } = await this.current(tx, identity);
@@ -336,8 +480,8 @@ export class FleetService {
   async mqttCredential(hash: string, version?: string) {
     if (!this.mqtt.enabled) throw apiError(404, 'MQTT_DISABLED', 'MQTT chưa được bật.');
     if (this.env.mqttServerlessSingleOwner) {
-      const [major, minor, patch] = (version ?? '0.0.0').split('-')[0].split('.').map(Number);
-      if (!(major > 0 || minor > 2 || (minor === 2 && patch >= 1))) {
+      const comparison = compareVersions(version ?? '', '0.2.1');
+      if (comparison === null || comparison < 0) {
         throw apiError(404, 'MQTT_AGENT_UPGRADE_REQUIRED', 'Agent cần phiên bản 0.2.1 trở lên để dùng MQTT Cloud.');
       }
     }
@@ -370,9 +514,11 @@ export class FleetService {
       const now = new Date();
       if (syncIdle || (version && version !== agent.version)) await this.touch(tx, server, agent, now, version);
       const scope = { server_id: server.id, agent_id: agent.id };
+      const cutoff = new Date(now.getTime() - queueLifetimeMs);
+      await this.expirePending(tx, server.id, agent.id, now);
       const expired = await tx.agent_tasks.findMany({ where: { ...scope, status: 'RUNNING', lease_expires_at: { lte: now } },
-        select: { id: true, action: true, attempt_count: true, max_attempts: true } });
-      const exhausted = expired.filter((row) => !supportedAction(row.action) || row.attempt_count >= row.max_attempts);
+        select: { id: true, action: true, attempt_count: true, max_attempts: true, created_at: true } });
+      const exhausted = expired.filter((row) => !supportedAction(row.action) || row.attempt_count >= row.max_attempts || row.created_at <= cutoff);
       if (exhausted.length) await tx.agent_tasks.updateMany({
         where: { id: { in: exhausted.map(({ id }) => id) } },
         data: { status: 'TIMEOUT', completed_at: now, error_message: 'TASK_TIMEOUT', lease_token: null, lease_expires_at: null },
@@ -410,11 +556,12 @@ export class FleetService {
       await tx.agent_tasks.update({ where: { id }, data: { status: input.status, completed_at: now, lease_expires_at: null,
         result: (result as Prisma.InputJsonObject | undefined) ?? Prisma.DbNull, error_message: input.errorCode ?? null } });
       if (result && task.action === 'SYSTEM_INFO') {
+        const text = (key: string) => typeof result[key] === 'string' ? result[key] : null;
         await tx.servers.update({ where: { id: server.id }, data: {
-          hostname: String(result.hostname), os_name: String(result.osName), os_version: String(result.osVersion),
-          architecture: String(result.architecture), kernel_version: String(result.kernel), cpu_model: String(result.cpuModel),
-          cpu_cores: Number(result.cpuCores), total_ram_bytes: BigInt(Number(result.totalRamBytes)),
-          public_ip: typeof result.ipAddress === 'string' ? result.ipAddress : null,
+          hostname: text('hostname'), os_name: text('osName'), os_version: text('osVersion'),
+          architecture: text('architecture'), kernel_version: text('kernel'), cpu_model: text('cpuModel'),
+          cpu_cores: Number(result.cpuCores), total_ram_bytes: typeof result.totalRamBytes === 'number' ? BigInt(result.totalRamBytes) : null,
+          public_ip: [result.publicIpv4, result.publicIpv6, result.ipAddress].find(publicAddress) ?? null,
         } });
       }
       if (result && task.action === 'GET_METRICS') {
@@ -430,6 +577,13 @@ export class FleetService {
         };
         await tx.server_metrics.upsert({ where: { server_id: server.id },
           create: { server_id: server.id, ...metrics }, update: metrics });
+      }
+      if (result) {
+        await tx.$executeRaw`
+          UPDATE ${this.tasksTable} SET result = NULL
+          WHERE id IN (SELECT id FROM ${this.tasksTable} WHERE server_id = ${server.id}::uuid
+            AND action = ${task.action} AND status = 'SUCCESS' AND result IS NOT NULL
+            ORDER BY completed_at DESC NULLS LAST, id DESC OFFSET 10)`;
       }
       await this.audit(tx, server, 'AGENT_TASK_FINISHED', 'AGENT', task.id, task.id,
         input.status === 'SUCCESS' ? 'SUCCESS' : 'FAILED');

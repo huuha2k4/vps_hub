@@ -112,15 +112,21 @@ export function readEnv() {
   const namespace = process.env.RATE_LIMIT_NAMESPACE ?? 'vpshub';
   if (!/^[a-zA-Z0-9:_-]{1,64}$/.test(namespace)) throw new Error('Invalid RATE_LIMIT_NAMESPACE');
   const agentInstallScript = process.env.AGENT_INSTALL_SCRIPT_URL || 'https://vps.huuha.tech/install.sh';
-  const script = url('AGENT_INSTALL_SCRIPT_URL', agentInstallScript, ['https:']);
+  const script = url('AGENT_INSTALL_SCRIPT_URL', agentInstallScript, ['https:', 'http:']);
   if (script.username || script.password || script.search || script.hash ||
-    !/^https:\/\/[a-zA-Z0-9.:_%/~+-]+$/.test(agentInstallScript)) {
+    (script.protocol === 'http:' && (production || !['localhost', '127.0.0.1'].includes(script.hostname))) ||
+    !/^https?:\/\/[a-zA-Z0-9.:_%/~+-]+$/.test(agentInstallScript)) {
     throw new Error('Invalid AGENT_INSTALL_SCRIPT_URL');
   }
   const agentReleaseVersion = process.env.AGENT_RELEASE_VERSION || undefined;
-  if (agentReleaseVersion && !/^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-zA-Z0-9.-]{1,24})?$/.test(agentReleaseVersion)) {
+  if (agentReleaseVersion && !/^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/.test(agentReleaseVersion)) {
     throw new Error('Invalid AGENT_RELEASE_VERSION');
   }
+  const agentReleaseRepository = process.env.AGENT_RELEASE_REPOSITORY || 'huuha2k4/vps_hub';
+  if (!/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(agentReleaseRepository) || agentReleaseRepository.split('/').some(part => part === '.' || part === '..')) {
+    throw new Error('Invalid AGENT_RELEASE_REPOSITORY');
+  }
+  const agentReleasePublicKey = process.env.AGENT_RELEASE_PUBLIC_KEY?.replace(/\\n/g, '\n') || undefined;
   const agentPollSeconds = integer('AGENT_POLL_INTERVAL_SECONDS', 360, 600);
   if (agentPollSeconds < 5) throw new Error('AGENT_POLL_INTERVAL_SECONDS must be at least 5');
   const trustProxy = (process.env.TRUST_PROXY_CIDRS ?? '').split(',').map((v) => v.trim()).filter(Boolean);
@@ -136,7 +142,7 @@ export function readEnv() {
   return {
     host: process.env.HOST ?? '0.0.0.0', port: integer('PORT', 3002, 65535),
     databaseUrl, databaseSchema, databasePoolMax: integer('DATABASE_POOL_MAX', 5, 50),
-    agentInstallScript, agentReleaseVersion, agentPollSeconds,
+    agentInstallScript, agentReleaseVersion, agentReleaseRepository, agentReleasePublicKey, agentPollSeconds,
     agentTransport, agentIdleSeconds, agentAuthCacheSeconds, agentReconcileSeconds,
     mqttTopicPrefix, mqttKeepalive, mqttReconcile, mqttFallback, mqttApiKey, mqttApiSecret, mqttBrokerUrl, mqttApiUrl,
     mqttServerlessFallback, mqttServerlessSingleOwner,

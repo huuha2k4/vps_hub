@@ -1,0 +1,40 @@
+- generic [ref=e3]:
+  - banner [ref=e4]:
+    - link "VPSHub" [ref=e5] [cursor=pointer]:
+      - /url: /login
+    - button "Chuyển sang giao diện tối" [ref=e10]
+  - main [ref=e13]:
+    - generic [ref=e14]:
+      - generic [ref=e15]:
+        - heading "Quản lý VPS tập trung đơn giản và mạnh mẽ" [level=1] [ref=e18]: Quản lý VPS tập trungđơn giản và mạnh mẽ
+        - paragraph [ref=e19]: Giám sát, vận hành và quản trị nhiều VPS tại một nơi.Hỗ trợ Docker, Nginx, triển khai ứng dụng và nhiều hơn nữa.
+        - generic [ref=e20]:
+          - generic [ref=e21]: Giám sát thời gian thực
+          - generic [ref=e25]: Quản lý dịch vụ
+          - generic [ref=e31]: Triển khai nhanh
+      - generic [ref=e40]:
+        - generic [ref=e41]:
+          - generic [ref=e42]: VPSHub
+          - heading "Đăng nhập" [level=2] [ref=e45]
+          - paragraph [ref=e46]: Chào mừng bạn quay trở lại
+        - generic [ref=e47]:
+          - generic [ref=e48]:
+            - generic [ref=e49]: Email hoặc tên người dùng
+            - textbox "Email hoặc tên người dùng" [ref=e51]:
+              - /placeholder: Nhập email hoặc username
+          - generic [ref=e52]:
+            - generic [ref=e53]: Mật khẩu
+            - generic [ref=e54]:
+              - textbox "Mật khẩu" [ref=e55]:
+                - /placeholder: Nhập mật khẩu
+              - button "Hiện mật khẩu" [ref=e56]
+          - generic [ref=e60]:
+            - generic [ref=e61] [cursor=pointer]:
+              - checkbox "Duy trì đăng nhập" [checked] [ref=e62]
+              - generic [ref=e63]: Duy trì đăng nhập
+            - button "Quên mật khẩu?" [ref=e64]
+          - button "Đăng nhập" [ref=e65]
+        - generic [ref=e70]:
+          - text: Chưa có tài khoản?
+          - link "Đăng ký ngay" [ref=e71] [cursor=pointer]:
+            - /url: /register
