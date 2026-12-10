@@ -193,7 +193,7 @@ export function DockerOverviewPanel({
     <div className="space-y-4">
       {/* Row 1: Docker Engine + 6 Stat Cards (Left) | Thông tin Docker (Right) */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.55fr_1fr]">
-        <div className="space-y-4">
+        <div className="flex flex-col gap-4">
           {/* Docker Engine Card */}
           <section className={`${cardClass} p-4 sm:p-5`}>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -258,22 +258,22 @@ export function DockerOverviewPanel({
           </section>
 
           {/* 6 Stat Cards */}
-          <section aria-label="Thống kê Docker" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <section aria-label="Thống kê Docker" className="grid flex-1 grid-cols-2 gap-3.5 sm:grid-cols-3">
             {statCards.map(({ label, value, tab, icon: Icon, boxClass, iconClass }) => (
               <button
                 key={label}
                 type="button"
                 onClick={() => onNavigateTab(tab)}
-                className={`flex items-center gap-3.5 rounded-xl border p-4 text-left transition ${boxClass}`}
+                className={`flex items-center gap-4 rounded-xl border p-5 text-left transition ${boxClass}`}
               >
-                <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${iconClass}`}>
+                <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${iconClass}`}>
                   <Icon className="h-5 w-5" strokeWidth={2} />
                 </div>
                 <div className="min-w-0">
                   <p className="truncate text-xs font-medium text-slate-600 dark:text-slate-300">
                     {label}
                   </p>
-                  <p className="mt-0.5 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums dark:text-slate-50">
+                  <p className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums sm:text-[1.75rem] dark:text-slate-50">
                     {value}
                   </p>
                 </div>
@@ -530,7 +530,7 @@ export function DockerOverviewPanel({
                 Chưa có tác vụ Docker nào được ghi nhận gần đây.
               </div>
             ) : (
-              dockerTasks.slice(0, 3).map((t) => (
+              dockerTasks.slice(0, 1).map((t) => (
                 <div
                   key={t.id}
                   className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-[#090f1d]"

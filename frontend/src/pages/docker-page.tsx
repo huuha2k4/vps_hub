@@ -117,7 +117,17 @@ function DockerWorkspace({ id, admin, source, intent, bind }: { id: string; admi
   const listKind = tab !== 'overview' && tab !== 'disk' ? tab : undefined;
   const cacheKey = listKind ? JSON.stringify([tab, search, state, page, sort, limit]) : tab;
   const snapshot = cache[cacheKey];
+  const autoRequestedKeys = useRef<Set<string>>(new Set());
   useEffect(() => () => { controller.current?.abort(); followController.current?.abort(); }, []);
+  useEffect(() => {
+    if (snapshot || active || controller.current) return;
+    if (autoRequestedKeys.current.has(cacheKey)) return;
+    autoRequestedKeys.current.add(cacheKey);
+    const input: DockerInput = listKind
+      ? { operation: 'list', kind: listKind, page, sort, limit, ...(state ? { state } : {}), ...(search ? { search } : {}) }
+      : { operation: tab };
+    void execute(input, result => setCache(previous => ({ ...previous, [cacheKey]: result })));
+  }, [cacheKey, snapshot, active, listKind, page, sort, limit, state, search, tab]);
   useEffect(() => {
     if (!message) return;
     const timer = window.setTimeout(() => setMessage(undefined), 8000);
