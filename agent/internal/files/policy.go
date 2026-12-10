@@ -85,17 +85,22 @@ func safeName(name string) bool {
 		!strings.ContainsAny(name, "/\\") && strings.IndexFunc(name, unicode.IsControl) == -1
 }
 
-func sensitive(name string) bool {
+func dotenvName(name string) bool {
+	lower := strings.ToLower(name)
+	return lower == ".env" || (strings.HasPrefix(lower, ".env.") && lower != ".env.example")
+}
+
+func sensitive(name string, administrator bool) bool {
 	lower := strings.ToLower(name)
 	switch lower {
 	case ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git", ".netrc", ".npmrc", "identity.json", "mqtt.json", "agent.env":
 		return true
 	}
-	return strings.HasPrefix(lower, stagePrefix) || lower == ".env" || (strings.HasPrefix(lower, ".env.") && lower != ".env.example") ||
+	return strings.HasPrefix(lower, stagePrefix) || (!administrator && dotenvName(lower)) ||
 		strings.HasSuffix(lower, ".key") || strings.HasSuffix(lower, ".pem") || strings.HasPrefix(lower, "id_rsa") || strings.HasPrefix(lower, "id_ed25519")
 }
 
-func safePath(relative string) string {
+func safePath(relative string, administrator bool) string {
 	if relative == "" {
 		return ""
 	}
@@ -107,7 +112,7 @@ func safePath(relative string) string {
 		if !safeName(part) {
 			return invalid
 		}
-		if sensitive(part) {
+		if sensitive(part, administrator) {
 			return forbidden
 		}
 	}
@@ -115,7 +120,7 @@ func safePath(relative string) string {
 }
 
 func allowedRoot(name string) bool {
-	if !path.IsAbs(name) || name != path.Clean(name) || name == "/" || safePath(strings.TrimPrefix(name, "/")) != "" {
+	if !path.IsAbs(name) || name != path.Clean(name) || name == "/" || safePath(strings.TrimPrefix(name, "/"), false) != "" {
 		return false
 	}
 	for _, blocked := range []string{"/etc", "/proc", "/sys", "/dev", "/run", "/root", "/var/lib/vpshub-agent", "/usr/local/bin"} {

@@ -41,7 +41,7 @@ func (scope *fileScope) mutationPath(relative string) string {
 	if relative == "" {
 		return forbidden
 	}
-	if code := safePath(relative); code != "" {
+	if code := safePath(relative, scope.administrator); code != "" {
 		return code
 	}
 	for _, name := range strings.Split(relative, "/") {

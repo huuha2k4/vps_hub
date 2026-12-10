@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-version=${VERSION:-0.5.1}
+version=${VERSION:-0.5.2}
 printf '%s\n' "$version" | grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[A-Za-z0-9.-]{1,24})?$'
 mkdir -p dist
 for arch in amd64 arm64; do

@@ -72,7 +72,7 @@ async function fileManagerFixture({ createApplication, call, listen, Database, i
     commands.length = 0;
     queryKinds.length = 0;
     const requestId = randomUUID();
-    const input = { root: 'workspace', path: 'example.ts' };
+    const input = { root: 'workspace', path: '.env' };
     const accepted = await queue('FILE_READ', input, requestId);
     assert.equal(accepted.status, 202);
     const { id } = accepted.data;
@@ -83,14 +83,16 @@ async function fileManagerFixture({ createApplication, call, listen, Database, i
     assert.equal((await get(id, other)).status, 404);
     assert.equal((await poll('0.3.0')).data.task, null);
     measure('reset');
-    const lease = (await poll('0.4.0')).data.task;
+    const claimed = await poll('0.4.0');
+    assert.equal(claimed.headers.get('cache-control'), 'no-store');
+    const lease = claimed.data.task;
     measured.push(measure('claim'));
     assert.equal(lease.id, id);
     assert.deepEqual(lease.payload, input);
     const resultRoute = '/agent/file-tasks/' + id + '/result';
     const content = 'isolated-content-' + 'x'.repeat(250 * 1024);
-    const result = { entry: { name: 'example.ts', path: 'example.ts', size: content.length, modifiedAt: '2026-01-01T00:00:00Z',
-      type: 'file', mode: '0640', owner: '1000', group: '1000', hidden: false, readable: true, writable: true }, content };
+    const result = { entry: { name: '.env', path: '.env', size: content.length, modifiedAt: '2026-01-01T00:00:00Z',
+      type: 'file', mode: '0600', owner: '1000', group: '1000', hidden: true, readable: true, writable: true }, content };
     const body = { status: 'SUCCESS', leaseToken: lease.leaseToken, result };
     assert.equal((await post(resultRoute, { ...body, leaseToken: randomUUID() }, enrolled.credential)).status, 409);
     assert.equal((await post('/agent/tasks/' + id + '/result', { ...body, result: {} }, enrolled.credential)).status, 409);
@@ -100,14 +102,16 @@ async function fileManagerFixture({ createApplication, call, listen, Database, i
     measure('reset');
     assert.equal((await post(resultRoute, body, enrolled.credential)).status, 200);
     measured.push(measure('result'));
-    assert.deepEqual((await get(id)).data.result, result);
+    const readback = await get(id);
+    assert.equal(readback.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(readback.data.result, result);
     measured.push(measure('status'));
     const row = await db.agent_tasks.findUnique({ where: { id } });
     assert.deepEqual(row.payload, {});
     assert.equal(row.result, null);
     const auditRows = await db.$queryRawUnsafe('SELECT to_jsonb(a) AS entry FROM audit_logs a WHERE to_jsonb(a)::text LIKE $1', '%' + id + '%');
     assert.ok(auditRows.length >= 2);
-    assert.ok(!JSON.stringify(auditRows).includes('isolated-content-') && !JSON.stringify(auditRows).includes('example.ts'));
+    assert.ok(!JSON.stringify(auditRows).includes('isolated-content-') && !JSON.stringify(auditRows).includes('.env'));
     const resultKey = `vpshub:file:${namespace}:${row.requested_by}:${serverId}:${id}:result`;
     const ttl = await redis.ttl(resultKey);
     assert.ok(ttl > 0 && ttl <= 180);
@@ -146,6 +150,10 @@ async function fileManagerFixture({ createApplication, call, listen, Database, i
     assert.deepEqual(advancedRow.payload, {});
     assert.equal(advancedRow.result, null);
     assert.equal(advancedRow.attempt_count, 1);
+    const writeTtl = await redis.ttl(`vpshub:file:${namespace}:${advancedRow.requested_by}:${serverId}:${saveClaim.id}:input`);
+    assert.ok(writeTtl > 0 && writeTtl <= 720);
+    const writeAudit = await db.auditLog.findMany({ where: { task_id: saveClaim.id }, select: { details: true } });
+    assert.ok(writeAudit.length >= 2 && !JSON.stringify(writeAudit).includes('edit-content-'));
     const remove = await queue('FILE_DELETE', { root: 'workspace', paths: ['first', 'second'] });
     assert.equal((await poll('0.5.0')).data.task.id, remove.data.id);
     await db.agent_tasks.update({ where: { id: remove.data.id }, data: { lease_expires_at: new Date(Date.now() - 1000) } });

@@ -72,7 +72,7 @@ func protectedPaths(statePath string, administrator bool) ([]string, error) {
 }
 
 func (scope fileScope) check(relative string) string {
-	if code := safePath(relative); code != "" || !scope.full {
+	if code := safePath(relative, scope.administrator); code != "" || !scope.full {
 		return code
 	}
 	absolute := "/" + relative
@@ -324,7 +324,7 @@ func (scope *fileScope) openByComponent(parent int, base, relative string, flags
 		}
 		return fd, nil
 	}
-	if code := safePath(relative); code != "" {
+	if code := safePath(relative, scope.administrator); code != "" {
 		return -1, unix.EACCES
 	}
 

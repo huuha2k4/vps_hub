@@ -46,7 +46,7 @@ Kiểm thử trên VM Ubuntu 24.04 và 26.04 dùng systemd thật. Cả hai VM x
 
 ## Phát hành có chữ ký
 
-Build ứng viên từ `agent/` bằng `VERSION=0.5.1 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte. Dùng quy trình GitHub Release hiện tại khi bản phát hành đã được phê duyệt.
+Build ứng viên từ `agent/` bằng `VERSION=0.5.2 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte. Dùng quy trình GitHub Release hiện tại khi bản phát hành đã được phê duyệt.
 
 Trên máy Windows giữ khóa VPSHub, chạy từ thư mục gốc repository:
 

@@ -280,7 +280,7 @@ func textFile(data []byte) bool {
 }
 
 func (scope *fileScope) create(ctx context.Context, action string, input request, mode string) (any, string) {
-	if mode != "READ_WRITE" || sensitive(input.Name) {
+	if mode != "READ_WRITE" {
 		return nil, forbidden
 	}
 	if !safeName(input.Name) || len(input.Content) > 2048 || !utf8.ValidString(input.Content) || strings.ContainsRune(input.Content, 0) {
@@ -317,6 +317,13 @@ func (scope *fileScope) create(ctx context.Context, action string, input request
 			return nil, scope.syscallFailure("directory_create", err)
 		}
 	} else {
+		fileMode := uint64(0640)
+		if scope.administrator && dotenvName(input.Name) {
+			if privateKeyContent([]byte(input.Content)) {
+				return nil, forbidden
+			}
+			fileMode = 0600
+		}
 		var existing unix.Stat_t
 		if err = unix.Fstatat(parent, input.Name, &existing, unix.AT_SYMLINK_NOFOLLOW); err == nil {
 			return nil, "FILE_ALREADY_EXISTS"
@@ -324,7 +331,7 @@ func (scope *fileScope) create(ctx context.Context, action string, input request
 		if !errors.Is(err, unix.ENOENT) {
 			return nil, scope.syscallFailure("create_name_check", err)
 		}
-		fd, err := scope.open(parent, input.Path, ".", unix.O_TMPFILE|unix.O_WRONLY, 0640)
+		fd, err := scope.open(parent, input.Path, ".", unix.O_TMPFILE|unix.O_WRONLY, fileMode)
 		if err != nil {
 			return nil, scope.syscallFailure("create_temp_open", err)
 		}
@@ -377,7 +384,7 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 	if len(data) > limit || len(data) == 0 || data[0] != '{' || !decode(data, &input) {
 		return nil, "INVALID_PAYLOAD"
 	}
-	if code := safePath(input.Path); code != "" {
+	if code := safePath(input.Path, administrator); code != "" {
 		return nil, code
 	}
 	policy, code := loadPolicy(diagnostic, administrator)

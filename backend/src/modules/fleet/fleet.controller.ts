@@ -1,4 +1,4 @@
-import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, HttpCode, Injectable,
+import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, Header, HttpCode, Injectable,
   Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
@@ -60,6 +60,7 @@ export class ServersController {
   }
 
   @Get(':id/files/tasks/:taskId')
+  @Header('Cache-Control', 'no-store')
   fileTask(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string, @Param('taskId', ParseUUIDPipe) taskId: string) {
     return this.fleet.fileTask(user.id, serverId, taskId);
   }
@@ -179,6 +180,7 @@ export class AgentController {
   }
 
   @Post('tasks/poll')
+  @Header('Cache-Control', 'no-store')
   @HttpCode(200)
   @UseGuards(AgentGuard)
   @ApiBearerAuth('agent')
