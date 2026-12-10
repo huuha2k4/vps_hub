@@ -7,7 +7,7 @@ import { Prisma, type agent_tasks, type agents, type servers } from '../../gener
 import { apiError } from '../../common/filters/api-error';
 import { hashToken, newRefreshToken } from '../../common/utils/credentials';
 import { actions, publicAddress, requireResult, supportedAction, taskTimeout, type Action, type AgentResultDto,
-  type AgentPageDto, type PageDto, type RegisterAgentDto, type ServerDto, type ServerPatchDto, type TaskPageDto } from './contracts';
+  type AgentPageDto, type AgentPermissionsDto, type PageDto, type RegisterAgentDto, type ServerDto, type ServerPatchDto, type TaskPageDto } from './contracts';
 import { AgentState, type AgentIdentity, type ConnectionStatus } from './agent-state';
 import { MqttBroker } from './mqtt-broker';
 import { AgentRelease } from './agent-release';
@@ -18,6 +18,7 @@ import { checkedFileInput, checkedFileResult, fileAction, fileActions, fileActio
 type Tx = Prisma.TransactionClient;
 const agentFields = { id: true, server_id: true, version: true, status: true,
   poll_interval: true, last_seen_at: true, installed_at: true, revoked_at: true } as const;
+const permissionsAction = 'AGENT_PERMISSIONS_REPORTED';
 const missing = () => apiError(404, 'SERVER_NOT_FOUND', 'Không tìm thấy máy chủ.');
 export const inactiveAgent = () => apiError(401, 'INVALID_AGENT_CREDENTIAL', 'Thông tin xác thực Agent không hợp lệ.');
 const invalidToken = () => apiError(401, 'INVALID_REGISTRATION_TOKEN', 'Mã đăng ký hết hạn hoặc không hợp lệ.');
@@ -171,6 +172,7 @@ export class FleetService {
     return {
       registrationToken, expiresAt,
       installCommand: this.release.command(),
+      installerUrl: this.release.installerUrl,
     };
   }
 
@@ -258,8 +260,11 @@ export class FleetService {
       select: agentPresenceFields });
     if (!agent) return null;
     const { token_hash, ...fields } = agent;
-    const [connection, release] = await Promise.all([this.detailConnection(server, agent), this.release.metadata()]);
+    const [connection, release, report] = await Promise.all([this.detailConnection(server, agent), this.release.metadata(),
+      agent.status === 'ACTIVE' ? this.lastPermissions(this.db, server.id, agent.id) : null]);
+    const details = report?.details as { version?: string; permissions?: AgentPermissionsDto } | undefined;
     return { ...fields, ...connection, last_seen_at: connection.lastContactAt, architecture: server.architecture,
+      permissions: details?.version === agent.version ? details.permissions ?? null : null,
       fileManagerSupported: supportsFiles(agent.version), advancedFileManagerSupported: supportsAdvancedFiles(agent.version),
       fileManagerAvailable: Boolean(this.env.redisUrl && this.env.redisToken),
       ...this.release.status(agent.version, release) };
@@ -532,12 +537,25 @@ export class FleetService {
     return { ok: true };
   }
 
-  async startup(hash: string, version?: string) {
+  private lastPermissions(db: Tx, serverId: string, agentId: string) {
+    return db.auditLog.findFirst({ where: { server_id: serverId, action: permissionsAction, actor_type: 'AGENT', resource_id: agentId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { details: true } });
+  }
+
+  async startup(hash: string, version?: string, permissions?: AgentPermissionsDto) {
     const identity = await this.authenticateHash(hash);
     const queued = await this.db.$transaction(async (tx) => {
       const { server, agent } = await this.current(tx, identity, hash);
       const now = new Date();
       await this.touch(tx, server, agent, now, version);
+      const previous = await this.lastPermissions(tx, server.id, agent.id);
+      const details = { version: version ?? agent.version, permissions: permissions ? {
+        mode: permissions.mode, user: permissions.user, uid: permissions.uid, filesystem: permissions.filesystem,
+      } : null };
+      if ((permissions || previous) && !isDeepStrictEqual(previous?.details, details)) {
+        await tx.auditLog.create({ data: { server_id: server.id, actor_type: 'AGENT', action: permissionsAction,
+          resource_type: 'SERVER', resource_id: agent.id, status: 'SUCCESS', details } });
+      }
       return this.queueTask(tx, server, agent.id, 'SYSTEM_INFO', 'AGENT');
     });
     if (queued.created) await this.state.signal(hash);

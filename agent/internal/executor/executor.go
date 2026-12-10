@@ -19,12 +19,17 @@ type Spec struct {
 }
 
 type Executor struct {
-	handlers  map[string]Spec
-	statePath string
+	handlers      map[string]Spec
+	statePath     string
+	administrator bool
 }
 
 func New(version, statePath string) Executor {
-	return Executor{statePath: statePath, handlers: map[string]Spec{
+	return NewWithPrivilege(version, statePath, false)
+}
+
+func NewWithPrivilege(version, statePath string, administrator bool) Executor {
+	return Executor{statePath: statePath, administrator: administrator, handlers: map[string]Spec{
 		"SYSTEM_INFO": {15 * time.Second, func(ctx context.Context) (any, error) {
 			result, err := collector.SystemInfo(ctx)
 			if err != nil {
@@ -50,7 +55,7 @@ func (e Executor) Execute(parent context.Context, task client.Task) client.Resul
 		}
 		ctx, cancel := context.WithTimeout(parent, min(15*time.Second, time.Duration(task.TimeoutSeconds)*time.Second))
 		defer cancel()
-		data, code, diagnostic := files.ExecuteDiagnosed(ctx, task.Action, task.Payload, e.statePath)
+		data, code, diagnostic := files.ExecuteDiagnosed(ctx, task.Action, task.Payload, e.statePath, e.administrator)
 		if code != "" {
 			result.ErrorCode = code
 			result.FileStage, result.FileCause = diagnostic.Stage, diagnostic.Cause

@@ -8,11 +8,45 @@ Phase 3.1 dùng Agent v0.4.0. Nâng cấp tại chỗ bằng installer giữ Age
 
 Full Filesystem Access yêu cầu v0.4.1 và chỉ có hiệu lực khi quản trị viên bật `fullFilesystem` trên VPS. Dùng installer có xác minh chữ ký để nâng cấp khi phiên bản đã được phát hành. [Hướng dẫn bật chế độ và quyền systemd](FILE_MANAGER_SECURITY.md#full-filesystem-access)
 
+Advanced File Manager Phase 3.2 yêu cầu Agent v0.5.0 trở lên và Backend hỗ trợ các task nâng cao. Agent v0.4.x tiếp tục dùng File Manager cơ bản trên Backend mới. Phase 3.2 dùng schema PostgreSQL hiện tại.
+
+## Agent v0.5.1 và chế độ quyền
+
+Chạy installer trong phiên SSH có terminal. Cài mới và lần đầu nâng từ v0.5.0 hiển thị menu. Chọn `1` hoặc Enter để chạy Agent dưới root (Administrator). Chọn `2` để chạy bằng `vpshub-agent` (Standard). Các lần cập nhật sau mặc định giữ chế độ đang dùng.
+
+Khi cài mới, tạo mã đăng ký cho VPS trên bảng điều khiển, rồi chạy installer và nhập mã tại terminal khi được hỏi.
+
+```sh
+work=$(mktemp -d) && curl -fsSL https://vps.huuha.tech/install.sh -o "$work/install.sh" && sudo sh "$work/install.sh"
+```
+
+Để cập nhật bản đã cài, chạy lệnh sau.
+
+```sh
+work=$(mktemp -d) && curl -fsSL https://vps.huuha.tech/install.sh -o "$work/install.sh" && sudo sh "$work/install.sh" --update
+```
+
+Để chuyển quyền trên máy đã chạy bản hỗ trợ, tải installer mới và dùng lệnh bên dưới. Thay `admin` bằng `standard` để trở lại Standard. Agent dùng binary đã cài, giữ danh tính, cache MQTT và lịch sử. Nếu kiểm tra sức khỏe thất bại, installer khôi phục unit và chủ sở hữu trạng thái cũ.
+
+```sh
+work=$(mktemp -d) && curl -fsSL https://vps.huuha.tech/install.sh -o "$work/install.sh" && sudo sh "$work/install.sh" --mode admin
+sudo systemctl status vpshub-agent.service --no-pager
+```
+
+Agent gửi mode, user, UID hiệu lực và phạm vi filesystem trong heartbeat khởi động. Backend lưu thay đổi vào JSON audit hiện có và trả thông tin qua API chi tiết Agent đã kiểm tra ownership. Agent đời cũ hiển thị trạng thái chưa xác định. Triển khai Backend và installer mới trước khi hướng dẫn sử dụng chế độ quyền. Xem `/help` trong bảng điều khiển để tra cứu lệnh cài, vận hành và gỡ Agent.
+
+Hai lệnh thông tin của binary hoạt động độc lập với Backend và mạng.
+
+```sh
+/usr/local/bin/vpshub-agent --version
+/usr/local/bin/vpshub-agent --help
+```
+
+Kiểm thử trên VM Ubuntu 24.04 và 26.04 dùng systemd thật. Cả hai VM xác nhận cài mới với hai chế độ, nâng cấp v0.5.0 lên v0.5.1, rollback khi health check thất bại, chuyển chế độ hai chiều và giữ chế độ Administrator cùng danh tính sau reboot. Kiểm thử cập nhật tiếp theo dùng phiên bản nguồn mô phỏng và binary đích v0.5.1 đã ký. Installer thay binary trong phiên không có TTY và giữ nguyên systemd unit cùng danh tính ở cả hai chế độ. Xem [số liệu idle](FILE_MANAGER_BENCHMARK.md#idle-agent-v051-administrator).
+
 ## Phát hành có chữ ký
 
-Phase 3.2 dùng Agent v0.5.0. Build bằng `VERSION=0.5.0 sh scripts/build.sh` và ký bằng khóa Ed25519 của dự án. Đưa bản Backend hiểu kết quả v0.5.0 lên trước khi nâng Agent. Khi release đã được phê duyệt và phát hành, dùng tùy chọn `--update --version 0.5.0` của installer hiện có để giữ Agent ID, danh tính và credential MQTT. Agent v0.4.x tiếp tục dùng File Manager cơ bản trên Backend mới. Phase 3.2 dùng schema PostgreSQL hiện tại.
-
-Build ứng viên Phase 3.1 từ `agent/` bằng `VERSION=0.4.0 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte. Chuẩn bị release ở trạng thái Draft sau khi kiểm thử đạt và giữ cơ chế phát hiện bản phát hành GitHub hiện hành.
+Build ứng viên từ `agent/` bằng `VERSION=0.5.1 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte. Dùng quy trình GitHub Release hiện tại khi bản phát hành đã được phê duyệt.
 
 Trên máy Windows giữ khóa VPSHub, chạy từ thư mục gốc repository:
 
@@ -39,16 +73,12 @@ Chỉ đặt `AGENT_RELEASE_VERSION` sang phiên bản đã được phê duyệ
 
 ## Cập nhật thủ công
 
-```sh
-curl -fsSL https://vps.huuha.tech/install.sh -o /tmp/vpshub-install.sh && sudo sh /tmp/vpshub-install.sh --update
-```
-
-Script dùng release base và public key đã cài đặt. Binary đang cài xác thực chữ ký manifest trước khi kiểm tra checksum của asset theo kiến trúc. Script kiểm tra version của binary, lưu bản hiện tại tại `/usr/local/bin/.vpshub-agent-rollback` và thay binary bằng rename trên cùng filesystem. Sau restart, script kiểm tra systemd và heartbeat có xác thực. Nếu kiểm tra lỗi, script trả lỗi và khôi phục binary trước đó. Nếu mất điện hoặc bị `SIGKILL` khi file rollback vẫn tồn tại, lần chạy installer kế tiếp dưới cùng lock sẽ khôi phục trước khi làm thao tác mới. Kiểm tra bằng `systemctl is-active vpshub-agent`, `/usr/local/bin/vpshub-agent version` và `journalctl -u vpshub-agent -n 50 --no-pager`. Từ checkout, `sh agent/scripts/update.sh 0.3.0` gọi installer cùng thư mục với phiên bản chỉ định.
+Dùng lệnh `--update` ở trên. Script dùng release base và public key đã cài đặt. Binary đang cài xác thực chữ ký manifest trước khi kiểm tra checksum của asset theo kiến trúc. Script kiểm tra version của binary, lưu bản hiện tại tại `/usr/local/bin/.vpshub-agent-rollback` và thay binary bằng rename trên cùng filesystem. Sau restart, script kiểm tra systemd và heartbeat có xác thực. Nếu kiểm tra lỗi, script trả lỗi và khôi phục binary trước đó. Nếu mất điện hoặc bị `SIGKILL` khi file rollback vẫn tồn tại, lần chạy installer kế tiếp dưới cùng lock sẽ khôi phục trước khi làm thao tác mới. Kiểm tra bằng `sudo systemctl status vpshub-agent.service --no-pager`, `/usr/local/bin/vpshub-agent --version` và `sudo journalctl -u vpshub-agent.service -n 80 --no-pager`. Từ checkout, `sh agent/scripts/update.sh "$version"` gọi installer cùng thư mục. Đặt `version` thành phiên bản đã ký cần cài.
 
 ## Gỡ
 
 ```sh
-sudo sh ./uninstall.sh
+work=$(mktemp -d) && curl -fsSL https://vps.huuha.tech/install.sh -o "$work/install.sh" && sudo sh "$work/install.sh" --uninstall
 ```
 
 Script thu hồi Agent trên Backend rồi dừng và gỡ unit cùng các file VPSHub đã biết. Nếu Backend gián đoạn trước khi xác nhận revoke, script giữ file để thử lại. Có thể thu hồi từ giao diện trước. Agent ID và lịch sử task vẫn tồn tại ở Backend. Thư mục có file ngoài VPSHub được giữ lại. Tài khoản hệ thống riêng được giữ để quản trị UID sau khi gỡ.

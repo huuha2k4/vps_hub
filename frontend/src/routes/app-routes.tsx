@@ -17,6 +17,7 @@ import { SettingsPage } from '../pages/settings-page';
 import { ProtectedRoute } from './protected-route';
 
 const FileManagerPage = lazy(() => import('../pages/file-manager-page'));
+const HelpPage = lazy(() => import('../pages/help-page'));
 
 export function AppRoutes() {
   return (
@@ -109,6 +110,7 @@ export function AppRoutes() {
           <Route path="agents" element={<AgentsPage />} />
           <Route path="profile" element={<ProfilePage />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="help" element={<Suspense fallback={<p role="status">Đang mở hướng dẫn…</p>}><HelpPage /></Suspense>} />
           <Route path="*" element={<PlaceholderPage title="Không tìm thấy trang" />} />
         </Route>
       </Route>

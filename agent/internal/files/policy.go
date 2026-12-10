@@ -134,7 +134,14 @@ func policyFilename() string {
 	return name
 }
 
-func loadPolicy(diagnostic *Diagnostic) (policy, string) {
+func loadPolicy(diagnostic *Diagnostic, administrator bool) (policy, string) {
+	if administrator {
+		if os.Geteuid() != 0 {
+			return policy{}, forbidden
+		}
+		return policy{FullFilesystem: true, PreviewBytes: maxPreview,
+			Roots: []Root{{ID: "filesystem", Path: "/", Mode: "READ_WRITE"}}}, ""
+	}
 	name := policyFilename()
 	fd, err := unix.Open(name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(err, unix.ENOENT) {
@@ -180,4 +187,18 @@ func loadPolicy(diagnostic *Diagnostic) (policy, string) {
 		parsed.Roots = []Root{{ID: "filesystem", Path: "/", Mode: "READ_WRITE"}}
 	}
 	return parsed, ""
+}
+
+func FilesystemScope(administrator bool) string {
+	p, code := loadPolicy(nil, administrator)
+	switch {
+	case code != "" || len(p.Roots) == 0:
+		return "UNAVAILABLE"
+	case administrator:
+		return "HOST"
+	case p.FullFilesystem:
+		return "SANDBOXED_HOST"
+	default:
+		return "WORKSPACES"
+	}
 }

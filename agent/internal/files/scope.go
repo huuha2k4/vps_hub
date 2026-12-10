@@ -14,15 +14,16 @@ import (
 )
 
 type fileScope struct {
-	root      int
-	rootPath  string
-	full      bool
-	useOpenat bool
-	mounts    map[uint64]fileMount
-	devices   map[string]int
-	protected []string
-	mountErr  error
-	diag      *Diagnostic
+	root          int
+	rootPath      string
+	full          bool
+	administrator bool
+	useOpenat     bool
+	mounts        map[uint64]fileMount
+	devices       map[string]int
+	protected     []string
+	mountErr      error
+	diag          *Diagnostic
 }
 
 var protectedTrees = []string{
@@ -31,12 +32,24 @@ var protectedTrees = []string{
 	"/var/lib/containers", "/var/lib/kubelet", "/var/lib/systemd", "/var/backups", "/var/log", "/var/spool", "/usr/local/bin",
 }
 
+var administratorProtectedTrees = []string{
+	"/dev", "/proc", "/sys", "/run", "/var/run",
+	"/etc/vpshub-agent", "/var/lib/vpshub-agent", "/usr/local/bin/vpshub-agent",
+	"/etc/systemd", "/usr/lib/systemd", "/usr/local/lib/systemd",
+	"/etc/ld.so.preload", "/etc/ssh", "/etc/ssl/private", "/etc/letsencrypt", "/etc/pam.d",
+	"/etc/security", "/etc/gshadow-", "/etc/shadow-", "/etc/passwd-", "/etc/group-", "/etc/group",
+	"/var/lib/private", "/var/lib/docker", "/var/lib/containerd", "/var/lib/containers", "/var/lib/kubelet",
+}
+
 func atOrBelow(name, tree string) bool {
 	return name == tree || tree == "/" || strings.HasPrefix(name, tree+"/")
 }
 
-func protectedPaths(statePath string) ([]string, error) {
-	names := []string{policyFilename(), statePath}
+func protectedPaths(statePath string, administrator bool) ([]string, error) {
+	names := []string{statePath}
+	if !administrator {
+		names = append(names, policyFilename())
+	}
 	protected := make([]string, 0, len(names)*2)
 	for _, name := range names {
 		if name == "" {
@@ -63,7 +76,11 @@ func (scope fileScope) check(relative string) string {
 		return code
 	}
 	absolute := "/" + relative
-	for _, tree := range protectedTrees {
+	trees := protectedTrees
+	if scope.administrator {
+		trees = administratorProtectedTrees
+	}
+	for _, tree := range trees {
 		if atOrBelow(absolute, tree) {
 			return forbidden
 		}
@@ -74,8 +91,11 @@ func (scope fileScope) check(relative string) string {
 		}
 	}
 	for _, component := range strings.Split(relative, "/") {
+		if scope.administrator && strings.HasPrefix(component, ".vpshub-") {
+			return forbidden
+		}
 		switch strings.ToLower(component) {
-		case ".bash_profile", ".bashrc", ".enrollment.lock", ".git-credentials", ".htpasswd", ".pam_environment", ".password-store", ".profile", ".pypirc", ".vault-token", ".zshenv", ".zshrc",
+		case ".bash_history", ".bash_profile", ".bashrc", ".enrollment.lock", ".git-credentials", ".htpasswd", ".pam_environment", ".password-store", ".profile", ".pypirc", ".vault-token", ".zshenv", ".zshrc",
 			"authorized_keys", "credentials", "gcloud", "gshadow", "passwd", "secrets", "shadow", "sudoers", "sudoers.d":
 			return forbidden
 		}

@@ -4,6 +4,7 @@ import { allowCollection } from '../lib/monitoring';
 import { getApiErrorMessage } from '../services/api';
 import type { AgentInfo, ServerItem } from '../types/api';
 import { AgentInstructionDialog } from './agent-version';
+import { AgentPermissionDialog } from './agent-permissions';
 
 const FileManager = lazy(() => import('./file-manager'));
 
@@ -13,6 +14,7 @@ export function FileManagerPanel({ server, agentQuery, onDirtyChange }: {
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [showUpdate, setShowUpdate] = useState(false);
+  const [showPermissions, setShowPermissions] = useState(false);
   const agent = agentQuery.data;
   const connection = server.connectionStatus;
   const text = 'text-sm text-slate-600 dark:text-slate-300';
@@ -25,7 +27,7 @@ export function FileManagerPanel({ server, agentQuery, onDirtyChange }: {
   if (connection === 'OFFLINE') return <p role="status" className={text}>VPS đang ngoại tuyến. Hãy kết nối lại Agent để truy cập tệp.</p>;
   if (!agent || agent.status !== 'ACTIVE') return <p role="status" className={text}>Cần đăng ký và kết nối Agent để truy cập tệp.</p>;
   if (agent.fileManagerSupported === false) return <div className={`space-y-2 ${text}`}>
-    <p>Cập nhật Agent lên v0.4.0 hoặc mới hơn để truy cập tệp.</p>
+    <p>Cập nhật lên bản Agent hỗ trợ File Manager để truy cập tệp.</p>
     {agent.updateAvailable && <button type="button" className="text-blue-600 underline dark:text-blue-400" onClick={() => setShowUpdate(true)}>Xem hướng dẫn cập nhật</button>}
     {showUpdate && agent.updateAvailable && <AgentInstructionDialog mode="update" agent={agent} onClose={() => setShowUpdate(false)} />}
   </div>;
@@ -34,6 +36,8 @@ export function FileManagerPanel({ server, agentQuery, onDirtyChange }: {
   if (!agent.fileManagerAvailable) return <p role="alert" className={text}>File Manager cần Redis để truyền kết quả. Vui lòng thử lại sau.</p>;
 
   return <Suspense fallback={<p role="status" className={text}>Đang mở Tệp & Thư mục…</p>}>
-    <FileManager key={server.id} serverId={server.id} advanced={agent.advancedFileManagerSupported === true} onDirtyChange={onDirtyChange} />
+    <FileManager key={server.id} serverId={server.id} advanced={agent.advancedFileManagerSupported === true} onDirtyChange={onDirtyChange}
+      permissionMode={agent.permissions?.mode} onPermissionGuide={agent.permissions?.mode === 'STANDARD' ? () => setShowPermissions(true) : undefined} />
+    {showPermissions && <AgentPermissionDialog agent={agent} initial="admin" onClose={() => setShowPermissions(false)} />}
   </Suspense>;
 }

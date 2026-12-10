@@ -71,6 +71,14 @@ Rename, copy, move, duplicate và delete giữ trong cùng workspace. Copy và m
 
 Kiểm thử Phase 3.2 chạy trên hai VM QEMU Ubuntu 24.04.5 và 26.04.1, mỗi VM dùng kernel Ubuntu và systemd PID 1. Với cấu hình sandbox hiện tại, user dịch vụ duyệt được `/` và được báo chỉ đọc ở `/opt/phase32/work`. Một unit thử riêng thêm đúng `ReadWritePaths=/opt/phase32/work` đã lưu, sao chép, di chuyển, phát hiện revision cũ và xóa nhiều mục. Vùng ngoài workspace vẫn chỉ đọc. Cả hai unit trên mỗi VM nhận `ENOSYS` từ `openat2` và chạy qua fallback `openat`.
 
+## Administrator từ v0.5.1
+
+Profile Administrator được chọn trong menu installer hoặc bằng `--mode admin` trên VPS đã cài. Unit chạy dưới root với cờ cục bộ `--administrator`, mở quyền ghi filesystem host và quyền truy cập home. Unit chỉ giữ `CAP_CHOWN`, `CAP_DAC_OVERRIDE` và `CAP_FOWNER`. Các giới hạn `NoNewPrivileges`, bảo vệ kernel, module và cgroup, cùng `RestrictSUIDSGID` vẫn được áp dụng. Backend tiếp tục gửi các task File Manager có sẵn thông qua luồng xác thực và lease hiện tại. Báo cáo quyền Agent gửi lúc khởi động chỉ phục vụ hiển thị. Quyền của Agent chỉ thay đổi khi quản trị viên chọn profile ở máy VPS.
+
+Profile này hiển thị `/` với quyền đọc/ghi hiệu lực. Agent vẫn chặn xóa root, đường dẫn xác thực, cấu hình và binary Agent, cấu hình systemd, filesystem ảo, symlink và mount không được xác minh. Các thư mục cho mọi người ghi và thiếu sticky bit, file có hard link, file đặc biệt, file chỉnh sửa có xattr hoặc mode đặc biệt, cùng thao tác đệ quy vượt ngân sách vẫn bị chặn. Lưu nguyên tử giữ UID, GID và mode của tệp thường được thay thế. Dữ liệu mới do root tạo thuộc root.
+
+Chế độ Administrator cho phép tài khoản sở hữu VPS qua Backend sửa nhiều dữ liệu hệ thống bằng quyền root. Bảo vệ tài khoản VPSHub và Backend là một phần của bảo vệ VPS. Profile non-root tiếp tục phù hợp khi chỉ cần truy cập workspace đã cấp.
+
 Để chẩn đoán một task lỗi, chạy `journalctl -u vpshub-agent -n 100 --no-pager`. `delivered=true` báo Backend đã nhận bản tin kết quả. Xem `status` và `error_code` để biết kết quả thao tác. Bản ghi `file task diagnostic` kèm bước lỗi (`stage`) và nguyên nhân (`cause`) đã chuẩn hóa, không chứa đường dẫn, payload, nội dung tệp hay credential.
 
 Agent chặn các cây hệ thống và tên credential phổ biến, gồm identity/MQTT của Agent, `.ssh`, `.aws`, `.env` và khóa riêng thông dụng. Đặt credential ngoài mọi workspace. Tệp tên tùy ý bên trong workspace vẫn có thể chứa bí mật, nên quản trị viên chịu trách nhiệm chọn phạm vi. Khả năng đọc/ghi hiển thị dựa trên quyền của Agent tại thời điểm stat. Một thao tác đang thực hiện giữ descriptor của inode đã mở, vì vậy việc thu hồi chính sách hoặc chuyển thư mục từ phía quản trị cần phối hợp dừng Agent nếu đòi hỏi ranh giới tức thì.

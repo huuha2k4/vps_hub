@@ -13,6 +13,11 @@ import type {
 } from '../types/api';
 import { api } from './api';
 
+export async function getAgentInstaller(signal?: AbortSignal) {
+  const { data } = await api.get<ApiSuccess<{ installerUrl?: string }>>('/agent/version', { signal });
+  return data.data;
+}
+
 export type ServerCreateInput = {
   name: string;
   description?: string;

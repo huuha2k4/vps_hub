@@ -1,6 +1,7 @@
 import { Check, Copy, ExternalLink, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentInfo } from '../types/api';
+import { agentCommands } from '../lib/agent-commands';
 
 export type AgentInstruction = 'update' | 'uninstall' | 'reinstall';
 const titles = { update: 'Cập nhật Agent', uninstall: 'Gỡ Agent', reinstall: 'Cài lại Agent' };
@@ -38,7 +39,10 @@ export function AgentInstructionDialog({ agent, mode, onClose }: { agent: AgentI
     element?.showModal();
     return () => element?.close();
   }, []);
-  const command = mode === 'update' ? agent.updateCommand : agent.uninstallCommand;
+  const commands = agentCommands(agent.installerUrl);
+  const command = mode === 'update'
+    ? agent.installerUrl ? commands.update : agent.updateCommand
+    : agent.installerUrl ? commands.uninstall : agent.uninstallCommand;
   return (
     <dialog ref={dialog} onCancel={onClose} aria-labelledby="agent-instruction-title"
       className="m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl backdrop:bg-slate-950/60 sm:p-6 dark:border-slate-800 dark:bg-[#0d1424] dark:text-slate-100">

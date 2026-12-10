@@ -53,9 +53,11 @@ func (scope *fileScope) mutationPath(relative string) string {
 	check := *scope
 	check.full = true
 	absolute := path.Join(scope.rootPath, relative)
-	for _, tree := range []string{"/bin", "/sbin", "/lib", "/lib64", "/usr", "/snap"} {
-		if atOrBelow(absolute, tree) {
-			return forbidden
+	if !scope.administrator {
+		for _, tree := range []string{"/bin", "/sbin", "/lib", "/lib64", "/usr", "/snap"} {
+			if atOrBelow(absolute, tree) {
+				return forbidden
+			}
 		}
 	}
 	return check.check(strings.TrimPrefix(absolute, "/"))
@@ -69,8 +71,8 @@ func fileRevision(st *unix.Stat_t) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func editable(st *unix.Stat_t) bool {
-	return st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink == 1 && st.Uid == uint32(os.Geteuid()) && st.Mode&07000 == 0
+func (scope *fileScope) editable(st *unix.Stat_t) bool {
+	return st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink == 1 && (scope.administrator || st.Uid == uint32(os.Geteuid())) && st.Mode&07000 == 0
 }
 
 func (scope *fileScope) mutationFailure(stage string, err error) string {
@@ -128,7 +130,11 @@ func (scope *fileScope) verifyMutationDir(fd int, relative string) error {
 			return err
 		}
 		terminal := i == len(segments)
-		if st.Uid != 0 && st.Uid != uint32(os.Geteuid()) ||
+		if scope.administrator {
+			if st.Mode&0002 != 0 && (st.Uid != 0 || st.Mode&unix.S_ISVTX == 0) {
+				return unix.EPERM
+			}
+		} else if st.Uid != 0 && st.Uid != uint32(os.Geteuid()) ||
 			st.Mode&0022 != 0 && (terminal || st.Mode&unix.S_ISVTX == 0) {
 			return unix.EPERM
 		}
@@ -234,7 +240,7 @@ func (scope *fileScope) save(ctx context.Context, input request) (any, string) {
 	if err = unix.Fstat(fd, &old); err != nil {
 		return nil, scope.mutationFailure("save_stat", err)
 	}
-	if !editable(&old) || unix.Faccessat(fd, "", unix.R_OK|unix.W_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS) != nil {
+	if !scope.editable(&old) || unix.Faccessat(fd, "", unix.R_OK|unix.W_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS) != nil {
 		return nil, forbidden
 	}
 	// Atomic replacement cannot inherit an original ACL, capability or label
@@ -281,8 +287,8 @@ func (scope *fileScope) save(ctx context.Context, input request) (any, string) {
 			_ = unix.Unlinkat(stage.fd, "entry", 0)
 		}
 	}()
-	if err = unix.Fstat(next, &replacement); err == nil && replacement.Gid != old.Gid {
-		err = unix.Fchown(next, -1, int(old.Gid))
+	if err = unix.Fstat(next, &replacement); err == nil && (replacement.Uid != old.Uid || replacement.Gid != old.Gid) {
+		err = unix.Fchown(next, int(old.Uid), int(old.Gid))
 	}
 	if err == nil {
 		err = unix.Fchmod(next, old.Mode&0777)

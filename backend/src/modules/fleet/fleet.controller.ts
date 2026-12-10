@@ -168,7 +168,13 @@ export class AgentController {
   @UseGuards(AgentGuard)
   @ApiBearerAuth('agent')
   heartbeat(@Req() request: AgentRequest, @Body() input: AgentHeartbeatDto, @Res({ passthrough: true }) response: Response) {
-    if (input?.startup) return this.fleet.startup(request.agentHash, input.version);
+    if (input?.permissions && (!input.startup || !input.version ||
+      (input.permissions.mode === 'ADMINISTRATOR'
+        ? input.permissions.uid !== 0 || input.permissions.filesystem !== 'HOST'
+        : input.permissions.filesystem === 'HOST'))) {
+      throw apiError(400, 'INVALID_AGENT_PERMISSIONS', 'Báo cáo quyền Agent không hợp lệ.');
+    }
+    if (input?.startup) return this.fleet.startup(request.agentHash, input.version, input.permissions);
     return this.withTransport(response, () => this.transport.heartbeat(request.agentHash, input?.version));
   }
 

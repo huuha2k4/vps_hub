@@ -1,6 +1,7 @@
 import { AlertTriangle, Check, Copy, KeyRound, Terminal, X } from 'lucide-react';
 import { useState } from 'react';
 import { formatDateTime } from '../lib/format';
+import { agentCommands } from '../lib/agent-commands';
 import type { EnrollmentInfo } from '../types/api';
 
 type EnrollmentModalProps = {
@@ -13,9 +14,8 @@ export function EnrollmentModal({ serverName, enrollment, onClose }: EnrollmentM
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
-  const defaultCommand =
-    'curl -fsSL https://vps.huuha.tech/install.sh -o /tmp/vpshub-install.sh && sudo sh /tmp/vpshub-install.sh';
-  const displayCommand = enrollment.installCommand ?? defaultCommand;
+  const displayCommand = enrollment.installerUrl ? agentCommands(enrollment.installerUrl).install
+    : enrollment.installCommand ?? agentCommands().install;
 
   const copyText = async (text: string, type: 'token' | 'cmd') => {
     try {

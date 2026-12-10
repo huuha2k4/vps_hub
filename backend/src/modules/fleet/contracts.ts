@@ -1,6 +1,6 @@
 import { BlockList, isIP } from 'node:net';
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsInt, IsObject, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { IsIn, IsInt, IsObject, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { apiError } from '../../common/filters/api-error';
 import { validAgentVersion, versionPattern } from '../../common/utils/agent-version';
 
@@ -79,9 +79,26 @@ export class AgentPresenceDto {
   version?: string;
 }
 
+export class AgentPermissionsDto {
+  @IsIn(['ADMINISTRATOR', 'STANDARD'])
+  mode!: 'ADMINISTRATOR' | 'STANDARD';
+
+  @IsString() @Matches(/^[^\u0000-\u001f\u007f]{1,128}$/)
+  user!: string;
+
+  @IsInt() @Min(0) @Max(4294967294)
+  uid!: number;
+
+  @IsIn(['HOST', 'SANDBOXED_HOST', 'WORKSPACES', 'UNAVAILABLE'])
+  filesystem!: 'HOST' | 'SANDBOXED_HOST' | 'WORKSPACES' | 'UNAVAILABLE';
+}
+
 export class AgentHeartbeatDto extends AgentPresenceDto {
   @ValidateIf(supplied) @IsIn([true])
   startup?: true;
+
+  @ValidateIf(supplied) @IsObject() @ValidateNested() @Type(() => AgentPermissionsDto)
+  permissions?: AgentPermissionsDto;
 }
 
 export class AgentPollDto extends AgentPresenceDto {

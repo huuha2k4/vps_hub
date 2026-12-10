@@ -12,6 +12,65 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestAdministratorProfileIsLocalAndPreservesProtectedPaths(t *testing.T) {
+	scope := fileScope{full: true, administrator: true, rootPath: "/"}
+	for _, name := range []string{"", "proc/1/status", "dev/null", "run/systemd", "etc/vpshub-agent/agent.env",
+		"var/lib/vpshub-agent/identity.json", "etc/systemd/system/vpshub-agent.service",
+		"usr/local/bin/vpshub-agent", "root/.ssh", "etc/shadow", "etc/ssl/private/key", "root/.bash_history"} {
+		if code := scope.mutationPath(name); code != forbidden {
+			t.Fatalf("protected path %q accepted: %q", name, code)
+		}
+	}
+	for _, name := range []string{"etc/nginx/sites-available/demo", "var/www/app/index.html", "home/operator/project", "root/project"} {
+		if code := scope.mutationPath(name); code != "" {
+			t.Fatalf("ordinary path %q rejected: %q", name, code)
+		}
+	}
+	data := []byte(`{"administrator":true}`)
+	if _, code, _ := ExecuteDiagnosed(context.Background(), "FILE_ROOTS", data, "", false); code != "INVALID_PAYLOAD" {
+		t.Fatalf("task payload accepted privilege marker: %q", code)
+	}
+}
+
+func TestAdministratorEditsFileOwnedByAnotherUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to exercise ownership preservation")
+	}
+	root := t.TempDir()
+	name := filepath.Join(root, "sample.txt")
+	writeFixture(t, name, []byte("before\n"))
+	if err := os.Chown(root, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(name, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	open := func(action string, input request) any {
+		t.Helper()
+		input.Root = "filesystem"
+		bytes, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, code, diagnostic := ExecuteDiagnosed(ctx, action, bytes, "", true)
+		if code != "" {
+			t.Fatalf("%s: %s (%s: %s)", action, code, diagnostic.Stage, diagnostic.Cause)
+		}
+		return out
+	}
+	relative := strings.TrimPrefix(name, "/")
+	opened := open("FILE_EDIT", request{Path: relative}).(map[string]any)
+	if !opened["entry"].(Entry).Writable {
+		t.Fatal("Administrator cannot edit file owned by another user")
+	}
+	open("FILE_SAVE", request{Path: relative, Content: "after\n", Revision: opened["revision"].(string)})
+	var st unix.Stat_t
+	if err := unix.Stat(name, &st); err != nil || st.Uid != 65534 || st.Gid != 65534 || st.Mode&0777 != 0600 {
+		t.Fatalf("save changed original owner, group or permissions: %+v, %v", st, err)
+	}
+}
+
 func TestRootLookupDoesNotRequireMountInfo(t *testing.T) {
 	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {

@@ -7,29 +7,36 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 	"time"
 
 	"vpshub/agent/internal/client"
 	"vpshub/agent/internal/config"
 	"vpshub/agent/internal/executor"
+	"vpshub/agent/internal/files"
 	"vpshub/agent/internal/logging"
 	"vpshub/agent/internal/registration"
 	"vpshub/agent/internal/transport"
 	"vpshub/agent/internal/updater"
 )
 
-var version = "0.5.0"
+var version = "0.5.1"
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New("use run, register, health, revoke, version or verify-release")
 	}
 	mode := args[0]
-	if mode == "version" && len(args) == 1 {
+	if (mode == "version" || mode == "--version") && len(args) == 1 {
 		fmt.Println(version)
+		return nil
+	}
+	if (mode == "--help" || mode == "-h" || mode == "help") && len(args) == 1 {
+		fmt.Println("VPSHub Agent " + version + "\nUsage: vpshub-agent <command>\nCommands: run, register, health, revoke, verify-release, --version, --help\nService options: --backend HTTPS_URL, --identity FILE, --transport MODE\nTo change service permissions, run the installer locally with sudo and --mode admin or --mode standard.")
 		return nil
 	}
 	if mode == "verify-release" {
@@ -42,6 +49,7 @@ func run(ctx context.Context, args []string) error {
 	flags.SetOutput(os.Stderr)
 	endpoint := flags.String("backend", "", "HTTPS backend origin")
 	state := flags.String("identity", "/var/lib/vpshub-agent/identity.json", "protected identity file")
+	administrator := flags.Bool("administrator", false, "enable the locally installed root service profile")
 	defaultTransport := os.Getenv("VPSHUB_AGENT_TRANSPORT")
 	if defaultTransport == "" {
 		defaultTransport = "auto"
@@ -49,6 +57,14 @@ func run(ctx context.Context, args []string) error {
 	preference := flags.String("transport", defaultTransport, "auto, mqtt, redis or postgres")
 	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
 		return errors.New("invalid agent arguments")
+	}
+	if *administrator {
+		if mode != "run" || os.Geteuid() != 0 {
+			return errors.New("administrator mode requires a locally started root service")
+		}
+		if err := config.ValidateAdministratorState(*state); err != nil {
+			return err
+		}
 	}
 	backend, err := client.New(*endpoint)
 	if err != nil {
@@ -65,14 +81,25 @@ func run(ctx context.Context, args []string) error {
 	switch mode {
 	case "run":
 		log := logging.New()
-		log.Info("agent started", "version", version)
+		log.Info("agent started", "version", version, "administrator", *administrator)
 		startup, cancel := context.WithTimeout(ctx, 4*time.Second)
-		startupErr := backend.Startup(startup, identity.Credential)
+		uid := os.Geteuid()
+		username := strconv.Itoa(uid)
+		if account, err := user.LookupId(username); err == nil && account.Username != "" {
+			username = account.Username
+		}
+		permissionMode := "STANDARD"
+		if *administrator {
+			permissionMode = "ADMINISTRATOR"
+		}
+		startupErr := backend.StartupWithPermissions(startup, identity.Credential, client.Permissions{
+			Mode: permissionMode, User: username, UID: uid, Filesystem: files.FilesystemScope(*administrator),
+		})
 		cancel()
 		if errors.Is(startupErr, client.ErrUnauthorized) {
 			return startupErr
 		}
-		runTask := executor.New(version, *state).Execute
+		runTask := executor.NewWithPrivilege(version, *state, *administrator).Execute
 		switch *preference {
 		case "auto", "mqtt":
 			cache := filepath.Join(filepath.Dir(*state), "mqtt.json")

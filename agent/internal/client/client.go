@@ -157,6 +157,21 @@ func (c *Client) Startup(ctx context.Context, credential string) error {
 	return c.post(ctx, "/heartbeat", credential, map[string]any{"version": c.Version, "startup": true}, nil)
 }
 
+type Permissions struct {
+	Mode       string `json:"mode"`
+	User       string `json:"user"`
+	UID        int    `json:"uid"`
+	Filesystem string `json:"filesystem"`
+}
+
+func (c *Client) StartupWithPermissions(ctx context.Context, credential string, permissions Permissions) error {
+	err := c.post(ctx, "/heartbeat", credential, map[string]any{"version": c.Version, "startup": true, "permissions": permissions}, nil)
+	if errors.Is(err, ErrRejected) {
+		return c.Startup(ctx, credential)
+	}
+	return err
+}
+
 func (c *Client) presence() any {
 	if c.Version == "" {
 		return nil

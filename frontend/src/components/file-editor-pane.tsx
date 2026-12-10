@@ -131,6 +131,10 @@ export function FileEditorPane({ tabs, fullFilesystem, shortcutsEnabled, beforeA
           {file.error}
           {!file.loaded && !file.pending && <button type="button" className={control} onClick={() => tabs.open(file.root, file.entry, file.editable, true)}>Thử lại</button>}
         </div>}
+        {file.loaded && !file.editable && <p className="text-xs text-slate-500 dark:text-slate-400">
+          {file.entry.size > 64 * 1024 ? 'Tệp vượt giới hạn chỉnh sửa 64 KiB.'
+            : 'Agent chỉ cấp quyền xem cho tệp này. Kiểm tra quyền Linux, workspace và quy tắc bảo vệ của Agent.'}
+        </p>}
         {file.loaded && <Suspense fallback={<p role="status">Đang mở trình xem tệp…</p>}>
           <FileEditor key={file.id} name={file.entry.name} original={file.content} value={file.draft}
             dirty={isDirtyFile(file)} canSave={file.editable} readOnly={!file.editable || Boolean(file.pending)}

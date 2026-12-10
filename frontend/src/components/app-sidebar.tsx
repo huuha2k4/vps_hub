@@ -1,5 +1,6 @@
 import {
   Activity,
+  BookOpen,
   Boxes,
   ChevronsUpDown,
   Cpu,
@@ -74,6 +75,7 @@ export const SIDEBAR_GROUPS: NavGroup[] = [
       { to: '/agents', label: 'Quản lý Agent', icon: Cpu },
       { to: '/profile', label: 'Hồ sơ cá nhân', icon: UserCog },
       { to: '/settings', label: 'Cài đặt', icon: Settings },
+      { to: '/help', label: 'Hướng dẫn', icon: BookOpen },
     ],
   },
 ];

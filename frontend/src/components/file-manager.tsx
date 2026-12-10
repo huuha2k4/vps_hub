@@ -6,6 +6,8 @@ import { FileTaskError, runFileTask, type FileEntry, type FileList, type FileRoo
 import type { TaskStatus } from '../types/api';
 import { FileEditorPane } from './file-editor-pane';
 import { useFileTabs } from './use-file-tabs';
+import { permissionLabel } from './agent-permissions';
+import type { AgentPermissions } from '../types/api';
 
 const pageSize = 30;
 const treePageSize = pageSize;
@@ -55,8 +57,10 @@ function Dialog({ title, busy, close, children }: { title: string; busy: boolean
   </dialog>;
 }
 
-export default function FileManager({ serverId, advanced, onDirtyChange }: {
+export default function FileManager({ serverId, advanced, onDirtyChange, permissionMode, onPermissionGuide }: {
   serverId: string; advanced: boolean; onDirtyChange?: (dirty: boolean) => void;
+  permissionMode?: AgentPermissions['mode'];
+  onPermissionGuide?: () => void;
 }) {
   const [roots, setRoots] = useState<FileRoot[] | null>(null);
   const [rootsError, setRootsError] = useState('');
@@ -453,10 +457,17 @@ export default function FileManager({ serverId, advanced, onDirtyChange }: {
   shortcut.current = () => {};
   if (rootsError) return <div role="alert" className="rounded-lg bg-rose-50 p-4 text-sm text-rose-800 dark:bg-rose-500/10 dark:text-rose-300">{rootsError} <button className="underline" onClick={() => reloadRoots(i => i + 1)}>Thử lại</button></div>;
   if (!roots) return <p role="status" className="p-4 text-sm text-slate-500">Đang lấy workspace từ Agent…</p>;
-  if (!location) return <p className="rounded-lg border border-slate-200 p-4 text-sm dark:border-slate-800">Chưa có workspace được phép. Quản trị viên có thể thêm workspace trong cấu hình Agent qua SSH.</p>;
+  if (!location) return <div className="rounded-lg border border-slate-200 p-4 text-sm dark:border-slate-800">
+    <p>{permissionLabel(permissionMode)} · Chưa có workspace được phép. Quản trị viên có thể thêm workspace trong cấu hình Agent qua SSH.</p>
+    {onPermissionGuide && <button type="button" onClick={onPermissionGuide} className="mt-2 underline">Hướng dẫn chuyển sang Administrator</button>}
+  </div>;
 
   const parts = location.path ? location.path.split('/') : [];
-  const writable = roots.some(root => root.id === location.root && root.mode === 'READ_WRITE') && listing?.directory.writable;
+  const workspaceWritable = roots.some(root => root.id === location.root && root.mode === 'READ_WRITE');
+  const writable = workspaceWritable && listing?.directory.writable;
+  const readonlyReason = !workspaceWritable ? 'Workspace được cấu hình chỉ đọc.'
+    : permissionMode === 'STANDARD' ? 'Quyền Linux hoặc sandbox systemd giới hạn ghi vào thư mục này.'
+      : 'Agent không có quyền ghi tại đây. Kiểm tra mount và vùng filesystem được bảo vệ.';
   const creation = modal?.kind === 'newFile' || modal?.kind === 'newDirectory';
   const directory = location;
   const entries = listing?.entries ?? [];
@@ -635,6 +646,13 @@ export default function FileManager({ serverId, advanced, onDirtyChange }: {
   }
 
   return <section aria-label="File Manager" className="min-w-0 space-y-3">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+      <span className="rounded-md border border-slate-200 px-2 py-1 dark:border-slate-800">Agent · {permissionLabel(permissionMode)}</span>
+      {!viewingFile && listing && !writable && <>
+        <span>{readonlyReason}</span>
+        {onPermissionGuide && workspaceWritable && <button type="button" className="underline" onClick={onPermissionGuide}>Hướng dẫn chuyển sang Administrator</button>}
+      </>}
+    </div>
     <div className={viewingFile ? 'hidden' : 'space-y-3'}>
     <div role="toolbar" aria-label="Điều hướng và thao tác tệp" className="flex flex-wrap items-center gap-2">
       <button type="button" title="Quay lại" aria-label="Quay lại" className={button} disabled={!history.length || modalBusy} onClick={() => {
@@ -791,6 +809,10 @@ export default function FileManager({ serverId, advanced, onDirtyChange }: {
         </button>}
       {advanced && menu.entry.actions?.edit &&
         <button type="button" className={menuButton} onClick={() => { setMenu(null); openPrimary(menu.entry); }}>Chỉnh sửa</button>}
+      {advanced && menu.entry.type === 'file' && menu.entry.readable && !menu.entry.actions?.edit &&
+        <p className="px-2.5 py-1 text-xs text-slate-500 dark:text-slate-400">{menu.entry.size > 64 * 1024
+          ? 'Tệp vượt giới hạn chỉnh sửa 64 KiB.'
+          : 'Tệp chỉ xem được theo quyền và quy tắc an toàn hiện tại.'}</p>}
       {canChange(menu.entry) && <button type="button" className={menuButton} onClick={() => openNamed(menu.entry, 'rename')}>Đổi tên <kbd className="ml-auto text-xs text-slate-500">F2</kbd></button>}
       {canCopy(menu.entry) && <button type="button" className={menuButton} onClick={() =>
         copyToClipboard(selectedEntries.length ? selectedEntries : [menu.entry], false)}>Sao chép <kbd className="ml-auto text-xs text-slate-500">Ctrl+C</kbd></button>}
@@ -803,6 +825,8 @@ export default function FileManager({ serverId, advanced, onDirtyChange }: {
       }}><Info className="size-4" /> Thông tin</button>
       {canChange(menu.entry) && selectedEntries.every(canChange) && <button type="button" className={`${menuButton} text-rose-700 dark:text-rose-300`} onClick={() =>
         confirmDelete(selectedEntries.length ? selectedEntries : [menu.entry])}>Xóa{selectedEntries.length > 1 ? ` ${selectedEntries.length} mục` : ''} <kbd className="ml-auto text-xs">Delete</kbd></button>}
+      {advanced && (!canChange(menu.entry) || !selectedEntries.every(canChange)) &&
+        <p className="px-2.5 py-1 text-xs text-slate-500 dark:text-slate-400">{!writable ? readonlyReason : 'Mục đang chọn không hỗ trợ xóa theo quyền hoặc quy tắc bảo vệ hiện tại.'}</p>}
     </div></>, document.body)}
     {notice && createPortal(<div role="status" className="fixed right-4 bottom-4 z-50 flex w-max max-w-[calc(100%-2rem)] items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900 shadow-lg dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
       <CheckCircle2 className="mt-0.5 size-4 shrink-0" />

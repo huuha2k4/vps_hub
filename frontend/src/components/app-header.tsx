@@ -40,6 +40,7 @@ const ROUTE_SUBTITLES: Record<string, string> = {
   '/agents': 'Theo dõi trạng thái, phiên bản và khóa kết nối của VPSHub Agent.',
   '/profile': 'Quản lý thông tin tài khoản, bảo mật và các phiên đăng nhập của bạn.',
   '/settings': 'Tùy chỉnh giao diện hiển thị và cấu hình hệ thống VPSHub.',
+  '/help': 'Hướng dẫn cài đặt, vận hành và xử lý sự cố VPSHub.',
 };
 
 function getPageHeader(pathname: string) {

@@ -46,3 +46,18 @@ Hai Agent Linux non-root chạy cùng Backend thử qua HTTPS và PostgreSQL t�
 Hai Agent giữ cùng cấu hình poll. Mẫu ngắn có thể lệch một request theo thời điểm bắt đầu đo. Giao diện Explorer chỉ theo dõi task đang chờ. Khi cần chạy lại phần so sánh, bật thêm `VPSHUB_FILE_ADVANCED=1`, đặt `VPSHUB_FILE_IDLE_SECONDS=20`, đặt binary đối chiếu trong `agent/dist/phase31-fs042/` và ứng viên trong `agent/dist/v0.5.0/`.
 
 Một lượt regression riêng dùng Agent v0.5.0 đã ký trên EMQX TLS tự host trong Docker. Trong mẫu idle 12 giây, Agent thực hiện 0 lượt claim, RSS từ 12.392 lên 12.416 KiB và interface nhận 478 B, gửi 282 B. Mẫu này kiểm tra transport trong môi trường cô lập.
+
+## Idle Agent v0.5.1 Administrator
+
+So sánh v0.5.0 Standard và ứng viên v0.5.1 Administrator đã ký trên hai VM QEMU amd64 có kernel và systemd riêng. Mỗi mẫu kéo dài 12 giây, dùng HTTPS qua loopback với cùng cấu hình polling 5 giây dành riêng cho fixture. CPU đo bằng cgroup, RSS đo ở cuối mẫu. Cột mạng ghi số byte theo mỗi chiều trên loopback, gồm cả truy vấn lấy số liệu của fixture.
+
+| VM | Agent | CPU | RSS | Mạng mỗi chiều | Poll |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Ubuntu 24.04.5 | v0.5.0 Standard | 134,033 ms | 10.680 KiB | 5.448 B | 3 |
+| Ubuntu 24.04.5 | v0.5.1 Administrator | 80,159 ms | 10.560 KiB | 4.881 B | 3 |
+| Ubuntu 26.04.1 | v0.5.0 Standard | 280,654 ms | 10.820 KiB | 8.078 B | 3 |
+| Ubuntu 26.04.1 | v0.5.1 Administrator | 101,567 ms | 10.788 KiB | 7.828 B | 3 |
+
+Hai profile dùng cùng lịch polling và heartbeat. Đây là mẫu ngắn trong môi trường giả lập, có tải nền và độ lệch CPU theo lịch chạy của host. Mốc khoảng 5 MiB do người vận hành đo trên AWS dùng làm tham khảo cho VPS đó. So sánh trực tiếp áp dụng cho các cặp số liệu cùng VM trong bảng.
+
+Regression riêng của v0.5.1 với EMQX TLS cục bộ xác nhận wake, chuyển sang Redis khi broker dừng và kết nối lại khi broker hoạt động. Mẫu idle 12 giây ghi nhận 0 lượt claim, 0 tick CPU tăng thêm, RSS cuối mẫu 12.624 KiB, nhận 454 B và gửi 282 B trên interface của container.

@@ -92,6 +92,7 @@ export type EnrollmentInfo = {
   registrationToken: string;
   expiresAt: string;
   installCommand: string | null;
+  installerUrl?: string;
 };
 
 export type CreateServerResponse = {
@@ -112,9 +113,18 @@ export type AgentInfo = Connection & AgentVersionStatus & {
   fileManagerSupported?: boolean;
   advancedFileManagerSupported?: boolean;
   fileManagerAvailable?: boolean;
+  permissions?: AgentPermissions | null;
+};
+
+export type AgentPermissions = {
+  mode: 'ADMINISTRATOR' | 'STANDARD';
+  user: string;
+  uid: number;
+  filesystem: 'HOST' | 'SANDBOXED_HOST' | 'WORKSPACES' | 'UNAVAILABLE';
 };
 
 export type AgentVersionStatus = {
+  installerUrl?: string;
   latestVersion: string | null;
   minimumVersion: string;
   compatible: boolean | null;

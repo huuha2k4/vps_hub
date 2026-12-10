@@ -130,7 +130,7 @@ function ServerPicker({ serverId, server, onSelect }: {
 
 function supportLabel(agent: AgentInfo | null | undefined) {
   if (agent === null) return 'Chưa đăng ký Agent';
-  if (agent?.fileManagerSupported === false) return 'Cần Agent v0.4.0';
+  if (agent?.fileManagerSupported === false) return 'Cần cập nhật Agent';
   if (agent?.fileManagerSupported === true) return 'Có hỗ trợ';
   return 'Chưa xác định';
 }

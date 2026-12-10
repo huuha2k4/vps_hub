@@ -35,6 +35,8 @@ export class AgentRelease {
 
   constructor(@Inject(ENV) private readonly env: Env) {}
 
+  get installerUrl() { return this.env.agentInstallScript; }
+
   command(option = '') {
     return `curl -fsSL ${this.env.agentInstallScript} -o /tmp/vpshub-install.sh && sudo sh /tmp/vpshub-install.sh${option ? ` ${option}` : ''}`;
   }
@@ -54,11 +56,12 @@ export class AgentRelease {
     const update = release.latestVersion && compareVersions(version, release.latestVersion);
     return { ...release, minimumVersion, updateAvailable: typeof update === 'number' && update < 0,
       compatible: comparison === null ? null : comparison >= 0,
-      updateCommand: this.command('--update'), uninstallCommand: this.command('--uninstall') };
+      installerUrl: this.env.agentInstallScript, updateCommand: this.command('--update'), uninstallCommand: this.command('--uninstall') };
   }
 
   async publicMetadata() {
-    return { ...await this.metadata(), minimumVersion, protocolVersion: 1, automaticUpdates: false };
+    return { ...await this.metadata(), minimumVersion, protocolVersion: 1, automaticUpdates: false,
+      installerUrl: this.installerUrl };
   }
 
   private async check(): Promise<Release> {

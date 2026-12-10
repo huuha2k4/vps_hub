@@ -103,15 +103,34 @@ func (scope *fileScope) statEntryWithAccess(parent int, base, filename, relative
 		return Entry{}, syscallStage{"entry_stat", err}
 	}
 	entry := metadata(fd, relative, mode, &stat)
+	if scope.administrator && entry.Type == "directory" {
+		entry.Writable = entry.Writable && scope.mutationPath(path.Join(relative, "vpshub-destination")) == "" &&
+			scope.verifyMutationDir(fd, relative) == nil
+	}
 	if parentWrite != nil {
 		entry.Actions = &Access{}
 		if scope.mutationPath(relative) == "" && scope.protected != nil {
 			entry.Actions.Copy = entry.Readable && mode == "READ_WRITE"
 			entry.Actions.Change = *parentWrite && (entry.Type == "directory" || entry.Type == "file" && stat.Nlink == 1)
-			if entry.Actions.Change && entry.Readable && entry.Writable && editable(&stat) && stat.Size <= maxEditBytes {
+			if scope.administrator {
+				parentMount, parentErr := mountStat(parent)
+				entryMount, entryErr := mountStat(fd)
+				if parentErr != nil || entryErr != nil || parentMount.Mnt_id != entryMount.Mnt_id {
+					entry.Actions.Copy = false
+					entry.Actions.Change = false
+				}
+			}
+			if entry.Actions.Change && entry.Readable && entry.Writable && scope.editable(&stat) && stat.Size <= maxEditBytes {
 				size, err := unix.Listxattr(procFD(fd), nil)
 				entry.Actions.Edit = err == nil && size == 0
 			}
+		}
+	}
+	if scope.administrator && entry.Type == "file" {
+		entry.Writable = entry.Writable && scope.editable(&stat)
+		if entry.Writable {
+			size, err := unix.Listxattr(procFD(fd), nil)
+			entry.Writable = err == nil && size == 0
 		}
 	}
 	return entry, nil
@@ -188,6 +207,9 @@ func (scope *fileScope) list(ctx context.Context, input request, mode string) (a
 		return nil, scope.syscallFailure("directory_stat", err)
 	}
 	directory := metadata(fd, input.Path, mode, &stat)
+	if scope.administrator {
+		directory.Writable = parentWrite
+	}
 	directory.Actions = &Access{Destination: parentWrite}
 	return map[string]any{"entries": entries, "total": len(items), "directory": directory}, ""
 }
@@ -239,7 +261,7 @@ func (scope *fileScope) read(relative, mode string, limit int, edit bool) (any, 
 	entry := metadata(fd, relative, mode, &after)
 	if edit {
 		parent, _, _, err := scope.mutationParent(relative)
-		entry.Writable = entry.Writable && editable(&after) && err == nil
+		entry.Writable = entry.Writable && scope.editable(&after) && err == nil
 		if err == nil {
 			entry.Writable = entry.Writable && unix.Faccessat(parent, "", unix.W_OK|unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS) == nil
 			unix.Close(parent)
@@ -267,6 +289,11 @@ func (scope *fileScope) create(ctx context.Context, action string, input request
 	if code := scope.check(path.Join(input.Path, input.Name)); code != "" {
 		return nil, code
 	}
+	if scope.administrator {
+		if code := scope.mutationPath(path.Join(input.Path, input.Name)); code != "" {
+			return nil, code
+		}
+	}
 	parent, err := scope.open(scope.root, "", input.Path, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, scope.syscallFailure("create_parent_open", err)
@@ -275,9 +302,14 @@ func (scope *fileScope) create(ctx context.Context, action string, input request
 	if ctx.Err() != nil {
 		return nil, unavailable
 	}
-	if scope.useOpenat {
+	if scope.useOpenat || scope.administrator {
 		if err := verifyDescriptorPath(parent, path.Join(scope.rootPath, input.Path)); err != nil {
 			return nil, scope.syscallFailure("create_parent_verify", err)
+		}
+	}
+	if scope.administrator {
+		if err := scope.verifyMutationDir(parent, input.Path); err != nil {
+			return nil, scope.syscallFailure("create_parent_policy", err)
 		}
 	}
 	if action == "DIRECTORY_CREATE" {
@@ -307,7 +339,7 @@ func (scope *fileScope) create(ctx context.Context, action string, input request
 		if ctx.Err() != nil {
 			return nil, unavailable
 		}
-		if scope.useOpenat {
+		if scope.useOpenat || scope.administrator {
 			if err := verifyDescriptorPath(parent, path.Join(scope.rootPath, input.Path)); err != nil {
 				return nil, scope.syscallFailure("create_parent_verify", err)
 			}
@@ -326,16 +358,16 @@ func (scope *fileScope) create(ctx context.Context, action string, input request
 }
 
 func Execute(ctx context.Context, action string, data []byte, statePath string) (any, string) {
-	return execute(ctx, action, data, statePath, nil)
+	return execute(ctx, action, data, statePath, false, nil)
 }
 
-func ExecuteDiagnosed(ctx context.Context, action string, data []byte, statePath string) (any, string, Diagnostic) {
+func ExecuteDiagnosed(ctx context.Context, action string, data []byte, statePath string, administrator bool) (any, string, Diagnostic) {
 	var diagnostic Diagnostic
-	result, code := execute(ctx, action, data, statePath, &diagnostic)
+	result, code := execute(ctx, action, data, statePath, administrator, &diagnostic)
 	return result, code, diagnostic
 }
 
-func execute(ctx context.Context, action string, data []byte, statePath string, diagnostic *Diagnostic) (any, string) {
+func execute(ctx context.Context, action string, data []byte, statePath string, administrator bool, diagnostic *Diagnostic) (any, string) {
 	var input request
 	data = bytes.TrimSpace(data)
 	limit := 16 * 1024
@@ -348,7 +380,7 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 	if code := safePath(input.Path); code != "" {
 		return nil, code
 	}
-	policy, code := loadPolicy(diagnostic)
+	policy, code := loadPolicy(diagnostic, administrator)
 	if code != "" {
 		return nil, code
 	}
@@ -363,10 +395,10 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 		if root.ID != input.Root {
 			continue
 		}
-		scope := fileScope{full: policy.FullFilesystem, diag: diagnostic}
+		scope := fileScope{full: policy.FullFilesystem, administrator: administrator, diag: diagnostic}
 		if scope.full || advancedAction(action) {
 			var err error
-			scope.protected, err = protectedPaths(statePath)
+			scope.protected, err = protectedPaths(statePath, administrator)
 			if err != nil {
 				diagnostic.note("protected_path_resolution", err)
 				return nil, unavailable
@@ -376,7 +408,7 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 			}
 		}
 		if action == "FILE_LIST" && !scope.full {
-			scope.protected, _ = protectedPaths(statePath)
+			scope.protected, _ = protectedPaths(statePath, false)
 		}
 		fd, err := scope.openRoot(root.Path)
 		if err != nil {

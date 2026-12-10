@@ -8,6 +8,6 @@
     }
   ],
   "rewrites": [
-    { "source": "/((?!assets/|manifest\\.webmanifest$).*)", "destination": "/index.html" }
+    { "source": "/((?!assets/|manifest\\.webmanifest$|install\\.sh$).*)", "destination": "/index.html" }
   ]
 }

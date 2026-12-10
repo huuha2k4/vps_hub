@@ -39,6 +39,7 @@ import { EmptyState } from '../components/empty-state';
 import { EnrollmentModal } from '../components/enrollment-modal';
 import { FileManagerPanel } from '../components/file-manager-panel';
 import { AgentInstructionDialog, CopyButton, ReleaseNotesLink, type AgentInstruction } from '../components/agent-version';
+import { AgentPermissionCard } from '../components/agent-permissions';
 import { ServerStatusBadge, TaskStatusBadge } from '../components/server-status-badge';
 import { ServerNetwork, ServerSystemInfo } from '../components/server-system-info';
 import { SnapshotTime } from '../components/snapshot-time';
@@ -669,6 +670,7 @@ function ServerDetail({ id }: { id: string }) {
       )}
       {activeTab === 'agent' && (
         <div className="space-y-5">
+          {agent && <AgentPermissionCard agent={agent} />}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#0d1424]">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
