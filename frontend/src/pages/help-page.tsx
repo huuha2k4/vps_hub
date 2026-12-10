@@ -6,9 +6,23 @@ import { CopyButton } from '../components/agent-version';
 import { agentCommands } from '../lib/agent-commands';
 import { getAgentInstaller } from '../services/servers';
 
-type Guide = { id: string; group: string; title: string; steps: string[]; command: string; result: string; warning?: string };
+type Guide = { id: string; group: string; title: string; steps: string[]; command?: string; result: string; warning?: string };
 const installerTopics = new Set(['install', 'update', 'mode-admin', 'mode-standard', 'uninstall']);
 const getGuides = (commands: ReturnType<typeof agentCommands>): Guide[] => [
+  { id: 'docker-manager', group: 'Docker Manager', title: 'Quản lý Docker trên VPS', steps: [
+    'Mở Docker Manager, chọn VPS đang chạy Agent từ v0.7.0 rồi bấm Tải dữ liệu.',
+    'Trong Images, pull image cần dùng. Sang Containers để tạo container bằng image và tag đó. Cấu hình nâng cao hỗ trợ lệnh của container, cổng localhost, biến môi trường, named volume và giới hạn tài nguyên.',
+    'Mở menu từng container để xem cấu hình, khởi động, dừng, restart hoặc xem nhật ký. Chỉ bật Theo dõi khi cần đọc log mới.',
+    'Trong Volumes và Networks, tải danh sách để kiểm tra tài nguyên đang được dùng. Xem phạm vi trong tab Dung lượng trước khi xóa.',
+  ], result: 'Agent thực hiện thao tác qua socket Docker cục bộ. Dừng hoặc xóa các container đang phục vụ có thể gián đoạn ứng dụng.',
+    warning: 'Xóa volume có thể mất dữ liệu vĩnh viễn. Quyền trên Docker socket có thể tương đương root. Nếu Standard chưa có quyền, xem mục Chuyển sang Administrator qua SSH.' },
+  { id: 'docker-compose', group: 'Docker Manager', title: 'Compose project và Docker daemon', steps: [
+    'Mở menu của compose.yaml hoặc docker-compose.yml trong File Manager và chọn Mở trong Docker Manager. Thêm file YAML bổ sung và tên .env từ cùng thư mục nếu cần.',
+    'Kiểm tra cấu hình, Pull image có sẵn và Build các dịch vụ có Dockerfile. Sau đó chọn Deploy. Dùng Build và redeploy khi đã chỉnh sửa source.',
+    'Chọn phạm vi toàn bộ project hoặc một service. Xem trạng thái, cổng và nhật ký. Down giữ lại volume.',
+    'Với Administrator, tab Tổng quan hiển thị trạng thái docker.service và các nút điều khiển khi có systemd.',
+  ], result: 'Docker Manager hiển thị trạng thái các bước và thời gian Docker báo. File Manager mở lại đúng tệp để chỉnh sửa.',
+    warning: 'Dừng hoặc restart daemon có thể ảnh hưởng tất cả container trên VPS.' },
   { id: 'install', group: 'Cài đặt và quyền', title: 'Cài đặt Agent', steps: ['Tạo VPS trong bảng điều khiển và lấy mã đăng ký.', 'SSH vào VPS Ubuntu có systemd. Chạy lệnh, chọn chế độ trong menu và nhập mã đăng ký khi được hỏi.'],
     command: commands.install, result: 'Dịch vụ vpshub-agent được bật và VPS xuất hiện trực tuyến.', warning: 'Enter chọn Administrator, cho phép dịch vụ chạy bằng root. Mã đăng ký chỉ dùng một lần.' },
   { id: 'permissions', group: 'Cài đặt và quyền', title: 'Administrator và Standard', steps: ['Mở tab Agent để xem chế độ, user, UID và phạm vi filesystem được báo cáo.', 'Dùng lệnh sau qua SSH để kiểm tra cấu hình systemd.'],
@@ -29,6 +43,10 @@ const getGuides = (commands: ReturnType<typeof agentCommands>): Guide[] => [
   { id: 'uninstall', group: 'Vận hành', title: 'Gỡ cài đặt Agent', steps: ['SSH vào đúng VPS. Chạy installer với tùy chọn gỡ.'], command: commands.uninstall, result: 'Installer thu hồi kết nối Agent, dừng dịch vụ và gỡ binary. Lịch sử VPS còn trên Backend.', warning: 'VPSHub sẽ mất kết nối quản lý với Agent này.' },
   { id: 'connection', group: 'Khắc phục sự cố', title: 'Agent mất kết nối', steps: ['SSH vào VPS và kiểm tra trạng thái, nhật ký.', 'Kiểm tra đồng hồ máy và kết nối HTTPS theo lỗi trong nhật ký. Sau khi xử lý, làm mới trạng thái trong VPSHub.'], command: `${commands.status}\n${commands.logs}`, result: 'Bạn xác định được lỗi khởi động, xác thực hoặc transport.' },
   { id: 'file-manager', group: 'Khắc phục sự cố', title: 'File Manager báo thiếu quyền', steps: ['So sánh quyền tại đường dẫn trong File Manager với cấu hình systemd qua SSH.', 'Nếu Standard bị giới hạn bởi sandbox, cân nhắc hướng dẫn chuyển sang Administrator. Kiểm tra lại đường dẫn sau khi dịch vụ kết nối.'], command: commands.filesystem, result: 'Bạn thấy user dịch vụ và các giới hạn sandbox. Mount chỉ đọc và vùng bảo vệ vẫn hạn chế thao tác.' },
+  { id: 'archive', group: 'Quản lý tệp', title: 'Nén và giải nén trên VPS', steps: ['Chọn các mục rồi bấm Nén. Chọn ZIP, TAR, TAR.GZ hoặc TGZ và đặt tên.', 'Để giải nén, chọn một archive rồi bấm Giải nén. Chọn thư mục cha trong workspace và đặt tên thư mục mới.', 'Theo dõi trạng thái ở góc dưới. Đợi Agent xác nhận nếu yêu cầu hủy tác vụ đang chạy.'],
+    result: 'Agent xử lý dữ liệu tại VPS. Thư mục đích được làm mới khi thao tác thành công.', warning: 'Giới hạn archive mặc định 1 GiB. Đích phải có tên mới. Standard vẫn áp dụng quyền workspace, Linux và sandbox.' },
+  { id: 'file-transfer', group: 'Quản lý tệp', title: 'Tải lên và tải xuống', steps: ['Chọn Tải tệp lên, Tải thư mục lên hoặc kéo thả vào File Manager. Kiểm tra đường dẫn và cách xử lý khi trùng tên.', 'Khi mất kết nối, tiếp tục trong cùng màn hình để giữ lựa chọn tệp và các phần đã gửi.', 'Chọn tệp hoặc thư mục cần tải xuống. Sau khi Agent chuẩn bị xong, bấm liên kết tải ở bảng tiến trình.'],
+    result: 'Tệp sau upload chỉ xuất hiện khi Agent xác minh xong. Nhiều mục tải xuống dưới dạng ZIP.', warning: 'Cần Agent hỗ trợ truyền tệp và Backend có kho R2. Giới hạn mỗi tệp tối đa 1 GiB và có thể thấp hơn theo cấu hình.' },
 ];
 const searchable = (value: string) => value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replaceAll('đ', 'd');
 

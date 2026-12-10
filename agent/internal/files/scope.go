@@ -393,10 +393,12 @@ func (scope *fileScope) checkOpenatStep(parent, child int, expected string) erro
 }
 
 func privateKeyContent(data []byte) bool {
-	text := strings.ToUpper(string(data))
 	for _, marker := range []string{"PRIVATE KEY-----", "PUTTY-USER-KEY-FILE-", "AGE-SECRET-KEY-1"} {
-		if strings.Contains(text, marker) {
-			return true
+		for index := 0; index+len(marker) <= len(data); index++ {
+			if (data[index] == marker[0] || data[index] == marker[0]+'a'-'A') &&
+				strings.EqualFold(string(data[index:index+len(marker)]), marker) {
+				return true
+			}
 		}
 	}
 	return false

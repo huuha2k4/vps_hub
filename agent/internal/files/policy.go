@@ -51,12 +51,18 @@ type request struct {
 	Revision    string   `json:"revision"`
 	Destination string   `json:"destination"`
 	Paths       []string `json:"paths"`
+	Format      string   `json:"format"`
+	URL         string   `json:"url"`
+	Size        int64    `json:"size"`
+	Checksum    string   `json:"checksum"`
+	Conflict    string   `json:"conflict"`
 }
 
 func IsAction(action string) bool {
 	switch action {
 	case "FILE_ROOTS", "FILE_LIST", "FILE_STAT", "FILE_READ", "DIRECTORY_CREATE", "FILE_CREATE",
-		"FILE_EDIT", "FILE_SAVE", "FILE_RENAME", "FILE_COPY", "FILE_MOVE", "FILE_DUPLICATE", "FILE_DELETE":
+		"FILE_EDIT", "FILE_SAVE", "FILE_RENAME", "FILE_COPY", "FILE_MOVE", "FILE_DUPLICATE", "FILE_DELETE",
+		"FILE_ARCHIVE_CREATE", "FILE_ARCHIVE_EXTRACT", "FILE_IMPORT_R2", "FILE_EXPORT_R2":
 		return true
 	}
 	return false
@@ -64,7 +70,8 @@ func IsAction(action string) bool {
 
 func IsWrite(action string) bool {
 	switch action {
-	case "DIRECTORY_CREATE", "FILE_CREATE", "FILE_SAVE", "FILE_RENAME", "FILE_COPY", "FILE_MOVE", "FILE_DUPLICATE", "FILE_DELETE":
+	case "DIRECTORY_CREATE", "FILE_CREATE", "FILE_SAVE", "FILE_RENAME", "FILE_COPY", "FILE_MOVE", "FILE_DUPLICATE", "FILE_DELETE",
+		"FILE_ARCHIVE_CREATE", "FILE_ARCHIVE_EXTRACT", "FILE_IMPORT_R2":
 		return true
 	}
 	return false

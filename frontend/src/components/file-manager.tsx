@@ -1,13 +1,17 @@
 import { ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronRight, CodeXml, Ellipsis, Eye, EyeOff, File, FileCog, FileText, Folder, FolderOpen, HardDrive, Info, LayoutGrid, List, LockKeyhole, Pencil, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
+import { isComposeFile, linkedCompose } from '../routes/docker-path';
 import { formatBytes, formatDateTime } from '../lib/format';
-import { FileTaskError, runFileTask, type FileEntry, type FileList, type FileRoot, type FileTransfer } from '../services/file-manager';
+import { cancelQueuedArchive, FileTaskError, runFileTask, type ArchiveFormat, type FileEntry, type FileList, type FileRoot, type FileTransfer } from '../services/file-manager';
 import type { TaskStatus } from '../types/api';
 import { FileEditorPane } from './file-editor-pane';
-import { useFileTabs } from './use-file-tabs';
+import { isDirtyFile, useFileTabs } from './use-file-tabs';
 import { permissionLabel } from './agent-permissions';
 import type { AgentPermissions } from '../types/api';
+import { droppedFiles, pickDirectory, type ConflictPolicy } from '../services/file-transfer';
+import { TransferProgress, useFileTransfers } from './file-transfer-panel';
 
 const pageSize = 30;
 const treePageSize = pageSize;
@@ -24,6 +28,9 @@ type Modal = { kind: 'newFile' | 'newDirectory' } | { kind: 'stat' | 'rename' | 
   | { kind: 'delete'; entries: FileEntry[] };
 type EntryMenu = { entry: FileEntry; x: number; y: number; trigger?: HTMLButtonElement; touch: boolean };
 type Clipboard = { root: string; entries: FileEntry[]; move: boolean };
+type ArchiveChoice = { extract: boolean; entries: FileEntry[]; location: Location };
+type ArchiveJob = { name: string; status: TaskStatus; taskId?: string; error?: string };
+const archiveExtension = /\.(tar\.gz|tgz|zip|tar)$/i;
 const virtualPath = ({ root, path }: Location) => `/${root}${path ? `/${path}` : ''}`;
 const displayPath = (location: Location, fullFilesystem: boolean) => fullFilesystem && location.root === 'filesystem' ? `/${location.path}` : virtualPath(location);
 const parentPath = (value: string) => value.split('/').slice(0, -1).join('/');
@@ -57,11 +64,17 @@ function Dialog({ title, busy, close, children }: { title: string; busy: boolean
   </dialog>;
 }
 
-export default function FileManager({ serverId, advanced, onDirtyChange, permissionMode, onPermissionGuide }: {
-  serverId: string; advanced: boolean; onDirtyChange?: (dirty: boolean) => void;
+export default function FileManager({ serverId, advanced, archives, transferEnabled, onDirtyChange, permissionMode, onPermissionGuide, initial, mode, dockerAvailable }: {
+  serverId: string; advanced: boolean; archives: boolean; transferEnabled?: boolean; onDirtyChange?: (dirty: boolean) => void;
   permissionMode?: AgentPermissions['mode'];
   onPermissionGuide?: () => void;
+  initial?: Location;
+  mode?: string | null;
+  dockerAvailable?: boolean;
 }) {
+  const navigate = useNavigate();
+  const initialRoot = initial?.root;
+  const initialPath = initial?.path;
   const [roots, setRoots] = useState<FileRoot[] | null>(null);
   const [rootsError, setRootsError] = useState('');
   const [rootsReload, reloadRoots] = useState(0);
@@ -72,7 +85,7 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
   const [editingPath, setEditingPath] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
-  const [hidden, setHidden] = useState(false);
+  const [hidden, setHidden] = useState(mode === 'edit' && Boolean(initialPath?.split('/').at(-1)?.startsWith('.')));
   const [sort, setSort] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
@@ -96,6 +109,17 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
   const [selected, setSelected] = useState<string[]>([]);
   const [menu, setMenu] = useState<EntryMenu | null>(null);
   const [clipboard, setClipboard] = useState<Clipboard | null>(null);
+  const [archiveChoice, setArchiveChoice] = useState<ArchiveChoice | null>(null);
+  const [archiveJob, setArchiveJob] = useState<ArchiveJob | null>(null);
+  const [archiveName, setArchiveName] = useState('');
+  const [archiveParent, setArchiveParent] = useState('');
+  const [archiveFormat, setArchiveFormat] = useState<ArchiveFormat>('zip');
+  const [uploadTarget, setUploadTarget] = useState('');
+  const [uploadConflict, setUploadConflict] = useState<ConflictPolicy>('skip');
+  const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  const archiveRequest = useRef<AbortController | null>(null);
+  const transfers = useFileTransfers(serverId, target => refreshAffected([target]));
   const selectionAnchor = useRef<string | null>(null);
   const touchPress = useRef<{ timer: number; x: number; y: number } | null>(null);
   const consumedPress = useRef(false);
@@ -116,6 +140,22 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
     if (current?.root === file.root && current.path === parentPath(file.entry.path)) setReload(value => value + 1);
   }, onDirtyChange);
   const viewingFile = Boolean(tabs.active);
+  const openTab = useRef(tabs.open);
+  openTab.current = tabs.open;
+
+  useEffect(() => {
+    if (mode !== 'edit' || !initialRoot || !initialPath || !roots?.some(root => root.id === initialRoot)) return;
+    const controller = new AbortController();
+    void runFileTask(serverId, 'FILE_STAT', { root: initialRoot, path: initialPath }, controller.signal)
+      .then(({ entry }) => {
+        if (!controller.signal.aborted && entry.type === 'file' && entry.readable) {
+          openTab.current(initialRoot, entry, advanced && entry.actions?.edit === true);
+        }
+      }).catch(error => { if (!controller.signal.aborted) setActionError(message(error)); });
+    return () => controller.abort();
+  }, [serverId, roots, initialRoot, initialPath, mode, advanced]);
+
+  useEffect(() => () => archiveRequest.current?.abort(), []);
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => shortcut.current(event);
@@ -150,15 +190,18 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
       void runFileTask(serverId, 'FILE_ROOTS', {}, controller.signal).then(data => {
         if (controller.signal.aborted) return;
         setRoots(data.roots);
-        const first = data.roots[0];
+        const chosen = data.roots.find(root => root.id === initialRoot);
+        const first = chosen ?? data.roots[0];
         if (first) {
-          setLocation({ root: first.id, path: '' });
+          const next = chosen && initialPath ? mode === 'edit' ? parentPath(initialPath) : initialPath : '';
+          setLocation({ root: first.id, path: next });
+          setPathInput(virtualPath({ root: first.id, path: next }));
           setExpanded({ [virtualPath({ root: first.id, path: '' })]: true });
         }
       }).catch(error => { if (!controller.signal.aborted) setRootsError(message(error)); });
     }, 0);
     return () => { window.clearTimeout(start); controller.abort(); };
-  }, [serverId, rootsReload]);
+  }, [serverId, rootsReload, initialRoot, initialPath, mode]);
 
   useEffect(() => {
     if (!location) return;
@@ -359,10 +402,47 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
       .filter(([key]) => ![...keys].some(base => key === base || key.startsWith(`${base}/`)))));
     setExpanded(previous => Object.fromEntries(Object.entries(previous)
       .filter(([key]) => ![...keys].some(base => key === base || key.startsWith(`${base}/`)))));
-    if (location && keys.has(virtualPath(location))) {
+    if (currentLocation.current && keys.has(virtualPath(currentLocation.current))) {
       setSelected([]);
       selectionAnchor.current = null;
       setReload(value => value + 1);
+    }
+  }
+
+  function openArchive(extract: boolean, entries: FileEntry[]) {
+    if (!location || archiveRequest.current || entries.length < 1 || entries.length > 20) return;
+    setMenu(null);
+    setArchiveChoice({ extract, entries, location });
+    setArchiveName(extract ? entries[0].name.replace(archiveExtension, '') : entries.length === 1 ? entries[0].name : 'archive');
+    setArchiveParent(location.path);
+    setArchiveFormat('zip');
+  }
+
+  async function startArchive(event: FormEvent) {
+    event.preventDefault();
+    if (!archiveChoice || archiveRequest.current) return;
+    const { entries, extract, location: source } = archiveChoice;
+    const controller = new AbortController();
+    archiveRequest.current = controller;
+    const name = extract ? archiveName : `${archiveName}.${archiveFormat}`;
+    const parent = archiveParent.replace(/^\/+|\/+$/g, '');
+    const destination = joinPath(parent, name);
+    setArchiveChoice(null);
+    setArchiveJob({ name, status: 'PENDING' });
+    const status = (status: TaskStatus) => setArchiveJob(job => job && { ...job, status });
+    const queued = (taskId: string) => setArchiveJob(job => job && { ...job, taskId });
+    try {
+      if (extract) await runFileTask(serverId, 'FILE_ARCHIVE_EXTRACT', { root: source.root, path: entries[0].path, destination }, controller.signal, status, queued);
+      else await runFileTask(serverId, 'FILE_ARCHIVE_CREATE', { root: source.root, paths: entries.map(entry => entry.path), destination, format: archiveFormat }, controller.signal, status, queued);
+      if (!controller.signal.aborted) {
+        status('SUCCESS');
+        refreshAffected([{ root: source.root, path: parent }]);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setArchiveJob(job => job && { ...job,
+        status: error instanceof FileTaskError && error.code === 'FILE_TASK_CANCELLED' ? 'CANCELLED' : 'FAILED', error: message(error) });
+    } finally {
+      if (archiveRequest.current === controller) archiveRequest.current = null;
     }
   }
 
@@ -645,7 +725,26 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
       }}><Ellipsis className="size-4" aria-hidden /></button>;
   }
 
-  return <section aria-label="File Manager" className="min-w-0 space-y-3">
+  const canDownload = (entry: FileEntry) => entry.readable && (entry.type === 'file' || entry.type === 'directory');
+  const requestDownload = (items: FileEntry[]) => {
+    if (!items.length || items.length > 20 || !items.every(canDownload)) return;
+    setMenu(null);
+    void transfers.download(directory, items.map(entry => entry.path), items.length === 1 && items[0].type === 'file');
+  };
+  function selectUploads(files: File[]) {
+    setUploadTarget(directory.path);
+    setUploadConflict('skip');
+    transfers.choose(files.map(file => ({ file, relative: file.webkitRelativePath || file.name })), directory);
+  }
+  return <section aria-label="File Manager" className="min-w-0 space-y-3"
+    onDragOver={event => { if (transferEnabled && writable && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+    onDrop={event => {
+      if (!transferEnabled || !writable || !event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      setUploadTarget(directory.path);
+      setUploadConflict('skip');
+      void droppedFiles(event.dataTransfer).then(files => transfers.choose(files, directory)).catch(transfers.error);
+    }}>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
       <span className="rounded-md border border-slate-200 px-2 py-1 dark:border-slate-800">Agent · {permissionLabel(permissionMode)}</span>
       {!viewingFile && listing && !writable && <>
@@ -698,6 +797,24 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
       </form>
       <button type="button" className={button} disabled={!writable || modalBusy} title={listing && !writable ? 'Thư mục chỉ đọc' : undefined} onClick={() => openCreate('newDirectory')}><Plus className="size-4" /> Thư mục<span className="sr-only"> mới</span></button>
       <button type="button" className={button} disabled={!writable || modalBusy} title={listing && !writable ? 'Thư mục chỉ đọc' : undefined} onClick={() => openCreate('newFile')}><Plus className="size-4" /> Tệp<span className="sr-only"> mới</span></button>
+      {transferEnabled && <>
+        <input ref={fileInput} type="file" multiple hidden onChange={event => { selectUploads([...event.target.files ?? []]); event.target.value = ''; }} />
+        <input ref={folderInput} type="file" multiple hidden {...{ webkitdirectory: '' }} onChange={event => { selectUploads([...event.target.files ?? []]); event.target.value = ''; }} />
+        <button type="button" className={button} disabled={!writable} onClick={() => fileInput.current?.click()}>Tải tệp lên</button>
+        <button type="button" className={button} disabled={!writable} onClick={() => {
+          if (!('showDirectoryPicker' in window)) { folderInput.current?.click(); return; }
+          setUploadTarget(directory.path);
+          setUploadConflict('skip');
+          void pickDirectory().then(files => { if (files) transfers.choose(files, directory); }).catch(error => {
+            if (!(error instanceof DOMException) || error.name !== 'AbortError') transfers.error(error);
+          });
+        }}>Tải thư mục lên</button>
+        <button type="button" className={button} disabled={!selectedEntries.length || selectedEntries.length > 20 || !selectedEntries.every(canDownload)} onClick={() => requestDownload(selectedEntries)}>Tải xuống</button>
+      </>}
+      {archives && <>
+        <button type="button" className={button} disabled={!writable || Boolean(archiveRequest.current) || !selectedEntries.length || selectedEntries.length > 20 || !selectedEntries.every(canCopy)} onClick={() => openArchive(false, selectedEntries)}>Nén</button>
+        <button type="button" className={button} disabled={!writable || Boolean(archiveRequest.current) || selectedEntries.length !== 1 || selectedEntries[0].type !== 'file' || !selectedEntries[0].readable || !archiveExtension.test(selectedEntries[0].name)} onClick={() => openArchive(true, selectedEntries)}>Giải nén</button>
+      </>}
       <button type="button" className={button} aria-label="Tệp ẩn" title="Tệp ẩn" aria-pressed={hidden} onClick={() => {
         setHidden(!hidden); setPage(1); setTree({}); setExpanded({ [virtualPath(location)]: true });
         for (const controller of treeRequests.current.values()) controller.abort();
@@ -809,6 +926,22 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
         </button>}
       {advanced && menu.entry.actions?.edit &&
         <button type="button" className={menuButton} onClick={() => { setMenu(null); openPrimary(menu.entry); }}>Chỉnh sửa</button>}
+      {dockerAvailable && menu.entry.readable && menu.entry.type === 'file' && isComposeFile(menu.entry.name) &&
+        ([
+          ['validate', 'Kiểm tra cấu hình Docker Compose'],
+          ['open', 'Mở trong Docker Manager'],
+          ['deploy', 'Triển khai Docker Compose'],
+        ] as const).map(([intent, label]) => <button key={intent} type="button" className={menuButton} onClick={() => {
+          if (!tabs.files.some(isDirtyFile) || window.confirm('Rời File Manager sẽ đóng các tệp chưa lưu. Tiếp tục?')) {
+            navigate(linkedCompose(serverId, { root: directory.root, path: menu.entry.path }, intent));
+          }
+        }}>{label}</button>)}
+      {dockerAvailable && mode === 'bind' && menu.entry.readable && ['file','directory'].includes(menu.entry.type) &&
+        <button type="button" className={menuButton} onClick={() => {
+          if (!tabs.files.some(isDirtyFile) || window.confirm('Rời File Manager sẽ đóng các tệp chưa lưu. Tiếp tục?')) {
+            navigate(`/docker/${serverId}`, { state: { bind: { root: directory.root, path: menu.entry.path }, serverId } });
+          }
+        }}>Dùng làm nguồn bind mount</button>}
       {advanced && menu.entry.type === 'file' && menu.entry.readable && !menu.entry.actions?.edit &&
         <p className="px-2.5 py-1 text-xs text-slate-500 dark:text-slate-400">{menu.entry.size > 64 * 1024
           ? 'Tệp vượt giới hạn chỉnh sửa 64 KiB.'
@@ -820,6 +953,12 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
         copyToClipboard(selectedEntries.length ? selectedEntries : [menu.entry], true)}>Cắt để di chuyển <kbd className="ml-auto text-xs text-slate-500">Ctrl+X</kbd></button>}
       {canWriteHere && canCopy(menu.entry) &&
         <button type="button" className={menuButton} onClick={() => openNamed(menu.entry, 'duplicate')}>Nhân bản</button>}
+      {archives && writable && !archiveRequest.current && canCopy(menu.entry) && selectedEntries.length <= 20 && selectedEntries.every(canCopy) &&
+        <button type="button" className={menuButton} onClick={() => openArchive(false, selectedEntries.length ? selectedEntries : [menu.entry])}>Nén</button>}
+      {archives && writable && !archiveRequest.current && menu.entry.type === 'file' && menu.entry.readable && archiveExtension.test(menu.entry.name) &&
+        <button type="button" className={menuButton} onClick={() => openArchive(true, [menu.entry])}>Giải nén</button>}
+      {transferEnabled && canDownload(menu.entry) && selectedEntries.length <= 20 && selectedEntries.every(canDownload) &&
+        <button type="button" className={menuButton} onClick={() => requestDownload(selectedEntries.length ? selectedEntries : [menu.entry])}>Tải xuống</button>}
       <button type="button" className={menuButton} onClick={() => {
         setMenu(null); openStat(menu.entry);
       }}><Info className="size-4" /> Thông tin</button>
@@ -833,6 +972,37 @@ export default function FileManager({ serverId, advanced, onDirtyChange, permiss
       <span className="min-w-0 break-all">{notice}</span>
       <button type="button" aria-label="Đóng thông báo" className="ml-2 shrink-0 opacity-70 hover:opacity-100" onClick={() => setNotice('')}><X className="size-4" /></button>
     </div>, document.body)}
+    {transferEnabled && <TransferProgress transfers={transfers} button={button} />}
+    {transfers.selection && <Dialog title={`Tải lên ${transfers.selection.files.length} mục`} busy={false} close={transfers.dismiss}>
+      <form className="space-y-3" onSubmit={event => { event.preventDefault(); transfers.confirm(uploadConflict, uploadTarget.replace(/^\/+|\/+$/g, '')); }}>
+        <label className="block text-sm">Thư mục đích trong workspace<input className={input} value={uploadTarget} onChange={event => setUploadTarget(event.target.value)} maxLength={1024} /></label>
+        <label className="block text-sm">Khi trùng tên<select className={input} value={uploadConflict} onChange={event => setUploadConflict(event.target.value as ConflictPolicy)}>
+          <option value="skip">Bỏ qua</option><option value="keep">Giữ cả hai</option><option value="overwrite">Ghi đè tệp trùng</option>
+        </select></label>
+        <button type="submit" className={button}>{uploadConflict === 'overwrite' ? 'Tải lên và xác nhận ghi đè' : 'Bắt đầu tải lên'}</button>
+      </form>
+    </Dialog>}
+    {archiveJob && <aside aria-label="Tiến trình archive" className={`${card} fixed bottom-20 right-4 z-30 w-80 max-w-[calc(100%-2rem)] space-y-2 p-3 shadow-lg`}>
+      <p className="break-all text-sm font-medium">{archiveJob.name}</p>
+      <p role="status" className="text-xs">{archiveJob.error ?? (archiveJob.status === 'PENDING' ? 'Đang chờ Agent' : archiveJob.status === 'RUNNING' ? 'Agent đang xử lý' : 'Đã hoàn thành')}</p>
+      {(archiveJob.status === 'PENDING' || archiveJob.status === 'RUNNING') && archiveJob.taskId && <button type="button" className={button} onClick={() => {
+        void cancelQueuedArchive(serverId, archiveJob.taskId!).then(result => {
+          if (result.pending) setArchiveJob(job => job && { ...job, error: 'Đã yêu cầu hủy. Đang chờ Agent xác nhận.' });
+        }).catch(error => setArchiveJob(job => job && { ...job, error: message(error) }));
+      }}>Hủy</button>}
+      {archiveJob.status !== 'PENDING' && archiveJob.status !== 'RUNNING' && <button type="button" className={button} onClick={() => setArchiveJob(null)}>Đóng</button>}
+    </aside>}
+    {archiveChoice && <Dialog title={archiveChoice.extract ? 'Giải nén vào thư mục mới' : 'Nén mục đã chọn'} busy={false} close={() => setArchiveChoice(null)}>
+      <form className="space-y-3" onSubmit={startArchive}>
+        <label className="block text-sm">{archiveChoice.extract ? 'Tên thư mục mới' : 'Tên archive'}<input required autoFocus className={input} value={archiveName} maxLength={240} onChange={event => setArchiveName(event.target.value)} /></label>
+        <label className="block text-sm">Thư mục cha trong workspace<input className={input} value={archiveParent} maxLength={1024} onChange={event => setArchiveParent(event.target.value)} /></label>
+        {!archiveChoice.extract && <label className="block text-sm">Định dạng<select className={input} value={archiveFormat} onChange={event => setArchiveFormat(event.target.value as ArchiveFormat)}>
+          {(['zip', 'tar', 'tar.gz', 'tgz'] as const).map(format => <option key={format} value={format}>{format.toUpperCase()}</option>)}
+        </select></label>}
+        <p className="text-xs text-slate-500">Giới hạn mặc định 1 GiB dữ liệu, có thể cấu hình trên Agent. Đích phải có tên mới.</p>
+        <button type="submit" className={button}>{archiveChoice.extract ? 'Giải nén' : 'Nén'}</button>
+      </form>
+    </Dialog>}
     {modal && <Dialog title={modal.kind === 'delete' ? `Xóa ${modal.entries.length} mục` : modal.kind === 'rename' ? 'Đổi tên' :
       modal.kind === 'duplicate' ? 'Nhân bản' : 'entry' in modal ? modal.entry.name : modal.kind === 'newFile' ? 'Tạo tệp' : 'Tạo thư mục'}
       busy={Boolean((creation || mutation) && modalBusy)} close={closeModal}>

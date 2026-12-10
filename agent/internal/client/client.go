@@ -129,10 +129,19 @@ func (c *Client) pollWith(ctx context.Context, credential string, body any) (Pol
 	err := c.post(ctx, "/tasks/poll", credential, body, &reply)
 	if err == nil && (reply.PollIntervalSeconds < 5 || reply.PollIntervalSeconds > 600 ||
 		(reply.Task != nil && (!taskID.MatchString(reply.Task.ID) || !taskID.MatchString(reply.Task.LeaseToken) ||
-			reply.Task.TimeoutSeconds < 1 || reply.Task.TimeoutSeconds > 60 || reply.Task.LeaseExpiresAt.IsZero()))) {
+			reply.Task.TimeoutSeconds < 1 || reply.Task.TimeoutSeconds > maxTaskSeconds(reply.Task.Action) || reply.Task.LeaseExpiresAt.IsZero()))) {
 		return PollReply{}, ErrRejected
 	}
 	return reply, err
+}
+
+func maxTaskSeconds(action string) int {
+	switch action {
+	case "FILE_ARCHIVE_CREATE", "FILE_ARCHIVE_EXTRACT", "FILE_IMPORT_R2", "FILE_EXPORT_R2", "DOCKER_READ", "DOCKER_WRITE":
+		return 900
+	default:
+		return 60
+	}
 }
 
 func (c *Client) Submit(ctx context.Context, credential, id string, result Result) error {
@@ -151,6 +160,22 @@ func (c *Client) Revoke(ctx context.Context, credential string) error {
 
 func (c *Client) Heartbeat(ctx context.Context, credential string) error {
 	return c.post(ctx, "/heartbeat", credential, c.presence(), nil)
+}
+
+func (c *Client) FileControl(ctx context.Context, credential, taskID, lease string) (bool, error) {
+	return c.DockerControl(ctx, credential, taskID, lease, nil)
+}
+
+func (c *Client) DockerControl(ctx context.Context, credential, taskID, lease string, progress any) (bool, error) {
+	var control struct {
+		Cancel bool `json:"cancel"`
+	}
+	body := map[string]any{"leaseToken": lease}
+	if progress != nil {
+		body["progress"] = progress
+	}
+	err := c.post(ctx, "/file-tasks/"+taskID+"/control", credential, body, &control)
+	return control.Cancel, err
 }
 
 func (c *Client) Startup(ctx context.Context, credential string) error {

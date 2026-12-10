@@ -76,6 +76,7 @@ export const auditActions: Record<string, string> = {
   DIRECTORY_CREATE_FINISHED: 'Đã xử lý tạo thư mục', FILE_CREATE_FINISHED: 'Đã xử lý tạo tệp',
 };
 
-export const auditActionLabel = (action: string) => auditActions[action] ?? action;
+export const auditActionLabel = (action: string) => auditActions[action] ??
+  (action.startsWith('DOCKER_') ? `Docker · ${action.slice(7).toLowerCase().replaceAll('_', ' ')}` : action);
 export const auditStatusLabel: Record<AuditStatus, string> = { SUCCESS: 'Thành công', FAILED: 'Thất bại', DENIED: 'Bị từ chối' };
 export const actorLabel: Record<AuditRow['actorType'], string> = { USER: 'Người dùng', AGENT: 'Agent', SYSTEM: 'Hệ thống' };

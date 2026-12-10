@@ -5,13 +5,16 @@ import { getApiErrorMessage } from '../services/api';
 import type { AgentInfo, ServerItem } from '../types/api';
 import { AgentInstructionDialog } from './agent-version';
 import { AgentPermissionDialog } from './agent-permissions';
+import type { FileLocation } from '../routes/docker-path';
 
 const FileManager = lazy(() => import('./file-manager'));
 
-export function FileManagerPanel({ server, agentQuery, onDirtyChange }: {
+export function FileManagerPanel({ server, agentQuery, onDirtyChange, initial, mode }: {
   server: ServerItem;
   agentQuery: UseQueryResult<AgentInfo | null>;
   onDirtyChange?: (dirty: boolean) => void;
+  initial?: FileLocation;
+  mode?: string | null;
 }) {
   const [showUpdate, setShowUpdate] = useState(false);
   const [showPermissions, setShowPermissions] = useState(false);
@@ -36,7 +39,9 @@ export function FileManagerPanel({ server, agentQuery, onDirtyChange }: {
   if (!agent.fileManagerAvailable) return <p role="alert" className={text}>File Manager cần Redis để truyền kết quả. Vui lòng thử lại sau.</p>;
 
   return <Suspense fallback={<p role="status" className={text}>Đang mở Tệp & Thư mục…</p>}>
-    <FileManager key={server.id} serverId={server.id} advanced={agent.advancedFileManagerSupported === true} onDirtyChange={onDirtyChange}
+    <FileManager key={`${server.id}:${initial?.root}:${initial?.path}:${mode}`} serverId={server.id} advanced={agent.advancedFileManagerSupported === true}
+      initial={initial} mode={mode} dockerAvailable={agent.dockerManagerAvailable}
+      archives={agent.archiveManagerSupported === true} transferEnabled={agent.fileTransferAvailable === true} onDirtyChange={onDirtyChange}
       permissionMode={agent.permissions?.mode} onPermissionGuide={agent.permissions?.mode === 'STANDARD' ? () => setShowPermissions(true) : undefined} />
     {showPermissions && <AgentPermissionDialog agent={agent} initial="admin" onClose={() => setShowPermissions(false)} />}
   </Suspense>;

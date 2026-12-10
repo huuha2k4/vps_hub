@@ -13,6 +13,7 @@ const image = 'golang:1.25-bookworm';
 
 async function exerciseLinuxFileManager({ app, at, call, access, password }) {
   const advanced = process.env.VPSHUB_FILE_ADVANCED === '1';
+  const transfer = process.env.VPSHUB_FILE_R2_E2E === '1';
   const root = resolve(__dirname, '../..');
   const scratch = resolve(root, 'backend/.test-db');
   await mkdir(scratch, { recursive: true });
@@ -69,17 +70,24 @@ async function exerciseLinuxFileManager({ app, at, call, access, password }) {
       containers.push(id);
       return { id, serverId };
     };
-    const old = await start('old', advanced ? 'agent/dist/phase31-fs042' : 'agent/dist');
-    const current = await start('new', advanced ? 'agent/dist/v0.5.0' : 'agent/dist/phase31-test');
+    const old = transfer ? null : await start('old', advanced ? 'agent/dist/phase31-fs042' : 'agent/dist');
+    const current = await start('new', transfer ? 'agent/dist/v0.6.0' : advanced ? 'agent/dist/v0.5.0' : 'agent/dist/phase31-test');
     const route = '/servers/' + current.serverId;
     const snapshot = ({ serverId }) => call('/servers/' + serverId + '/snapshots', { at, access });
-    for (const agent of [old, current]) {
+    for (const agent of [old, current].filter(Boolean)) {
       let ready = false;
       for (let attempt = 0; attempt < 30; attempt++) {
         if ((await snapshot(agent)).data.SYSTEM_INFO?.status === 'SUCCESS') { ready = true; break; }
         await wait(500);
       }
       assert.ok(ready, 'Agent did not finish initial monitoring');
+    }
+    if (transfer) {
+      const fixture = require('./file-transfer-r2.cjs');
+      const options = { call, at, access, password, serverId: current.serverId };
+      if (process.env.VPSHUB_R2_BROWSER_ONLY === '1') await fixture.exerciseR2Browser(options);
+      else await fixture.exerciseR2Transfer(options);
+      return;
     }
     const stats = async ({ id }) => {
       const { stdout } = await exec('docker', ['exec', id, 'sh', '-c', 'grep -E "VmRSS|VmHWM" /proc/1/status; head -n 1 /sys/fs/cgroup/cpu.stat; cat /sys/class/net/eth0/statistics/rx_bytes /sys/class/net/eth0/statistics/tx_bytes']);

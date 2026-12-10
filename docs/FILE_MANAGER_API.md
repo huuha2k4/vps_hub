@@ -42,6 +42,10 @@ Backend tiếp tục dùng các endpoint trên. `GET /servers/:id/agent` trả t
 | `FILE_EDIT` | `{ root, path }` | `{ entry, content, revision }` |
 | `FILE_SAVE` | `{ root, path, content, revision }` | `{ revision }` mới |
 | `FILE_RENAME`, `FILE_DUPLICATE` | `{ root, path, destination }`, cùng thư mục cha | `{ count: 1 }` |
+| `FILE_ARCHIVE_CREATE` | `{ root, paths, destination, format }`, tối đa 20 mục nguồn, định dạng `zip`, `tar`, `tar.gz`, `tgz` | `{ count: 1 }` |
+| `FILE_ARCHIVE_EXTRACT` | `{ root, path, destination }`, `destination` là thư mục mới | `{ count: 1 }` |
+
+Archive dùng Agent v0.6.0 có `archiveManagerSupported`. Task có ngân sách 900 giây kể từ khi Agent xử lý. `DELETE /servers/:id/files/tasks/:taskId` hủy tác vụ archive còn PENDING của owner hoặc gửi yêu cầu hủy cho Agent khi đã claim. Xem [Archive Manager](ARCHIVE_MANAGER.md) để biết ngân sách dữ liệu và quy tắc công bố đích.
 | `FILE_COPY`, `FILE_MOVE` | `{ root, path, destination }`, cùng workspace và mount | `{ count: 1 }` |
 | `FILE_DELETE` | `{ root, paths }`, từ 1 đến 20 đường dẫn | `{ count }` |
 

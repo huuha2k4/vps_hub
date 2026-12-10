@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.0",
     "@tanstack/react-query": "^5.90.0",
     "axios": "^1.13.0",
     "lucide-react": "^0.562.0",

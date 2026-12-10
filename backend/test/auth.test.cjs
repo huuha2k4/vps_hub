@@ -116,7 +116,7 @@ test('Cloud Serverless falls back to real Upstash for Agent enrollment, lease an
 });
 
 test('File Manager isolates ownership, leases and short-lived results using PostgreSQL and Redis', {
-  skip: process.env.VPSHUB_FILE_E2E !== '1', timeout: 160_000,
+  skip: process.env.VPSHUB_FILE_E2E !== '1', timeout: process.env.VPSHUB_FILE_R2_E2E === '1' || process.env.VPSHUB_COMPOSE_R2 === '1' ? 360_000 : 160_000,
 }, () => fileManagerFixture({ createApplication, call, listen, Database, identity, password }));
 
 async function listen(server) {

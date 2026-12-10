@@ -17,6 +17,7 @@ import { SettingsPage } from '../pages/settings-page';
 import { ProtectedRoute } from './protected-route';
 
 const FileManagerPage = lazy(() => import('../pages/file-manager-page'));
+const DockerPage = lazy(() => import('../pages/docker-page'));
 const HelpPage = lazy(() => import('../pages/help-page'));
 
 export function AppRoutes() {
@@ -37,6 +38,7 @@ export function AppRoutes() {
             <Suspense fallback={<p role="status" className="text-sm text-slate-500 dark:text-slate-400">Đang mở Quản lý tệp…</p>}><FileManagerPage /></Suspense>
           } />
           <Route path="activity" element={<ActivityPage />} />
+          <Route path="docker/:serverId?" element={<Suspense fallback={<p role="status">Đang mở Docker Manager…</p>}><DockerPage /></Suspense>} />
           <Route
             path="projects"
             element={

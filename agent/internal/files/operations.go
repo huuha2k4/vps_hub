@@ -378,7 +378,7 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 	var input request
 	data = bytes.TrimSpace(data)
 	limit := 16 * 1024
-	if action == "FILE_SAVE" || action == "FILE_DELETE" {
+	if action == "FILE_SAVE" || action == "FILE_DELETE" || IsArchive(action) || IsTransfer(action) {
 		limit = 512 * 1024
 	}
 	if len(data) > limit || len(data) == 0 || data[0] != '{' || !decode(data, &input) {
@@ -403,7 +403,7 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 			continue
 		}
 		scope := fileScope{full: policy.FullFilesystem, administrator: administrator, diag: diagnostic}
-		if scope.full || advancedAction(action) {
+		if scope.full || advancedAction(action) || IsArchive(action) || IsTransfer(action) {
 			var err error
 			scope.protected, err = protectedPaths(statePath, administrator)
 			if err != nil {
@@ -446,6 +446,18 @@ func execute(ctx context.Context, action string, data []byte, statePath string, 
 				return nil, forbidden
 			}
 			return scope.mutate(ctx, action, input)
+		case "FILE_ARCHIVE_CREATE", "FILE_ARCHIVE_EXTRACT":
+			if root.Mode != "READ_WRITE" {
+				return nil, forbidden
+			}
+			return scope.archive(ctx, action, input)
+		case "FILE_IMPORT_R2":
+			if root.Mode != "READ_WRITE" {
+				return nil, forbidden
+			}
+			return scope.importR2(ctx, input)
+		case "FILE_EXPORT_R2":
+			return scope.exportR2(ctx, input)
 		}
 	}
 	return nil, forbidden

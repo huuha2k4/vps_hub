@@ -353,8 +353,9 @@ type mutationNode struct {
 func (node *mutationNode) directory() bool { return node.stat.Mode&unix.S_IFMT == unix.S_IFDIR }
 
 type mutationBudget struct {
-	entries int
-	bytes   int64
+	entries   int
+	bytes     int64
+	byteLimit int64
 }
 
 // Scan first, so forbidden descendants and resource limits fail before any
@@ -399,7 +400,11 @@ func (scope *fileScope) scan(ctx context.Context, parent int, base, relative str
 			return nil, unix.EPERM
 		}
 		if copying {
-			if node.stat.Size < 0 || node.stat.Size > maxCopyBytes-budget.bytes {
+			limit := budget.byteLimit
+			if limit == 0 {
+				limit = maxCopyBytes
+			}
+			if node.stat.Size < 0 || node.stat.Size > limit-budget.bytes {
 				return nil, errBudget
 			}
 			budget.bytes += node.stat.Size
@@ -509,8 +514,9 @@ func (scope *fileScope) copyNode(ctx context.Context, source, target int, name s
 			if _, writeErr := out.Write(buf[tail : tail+n]); writeErr != nil {
 				return writeErr
 			}
-			tail = min(tail+n, 256)
-			copy(buf, buf[n:n+tail])
+			end := tail + n
+			tail = min(end, 256)
+			copy(buf, buf[end-tail:end])
 			if errors.Is(err, io.EOF) {
 				break
 			}

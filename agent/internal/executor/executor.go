@@ -8,6 +8,7 @@ import (
 
 	"vpshub/agent/internal/client"
 	"vpshub/agent/internal/collector"
+	"vpshub/agent/internal/dockermgr"
 	"vpshub/agent/internal/files"
 )
 
@@ -47,18 +48,62 @@ func NewWithPrivilege(version, statePath string, administrator bool) Executor {
 
 func (e Executor) Execute(parent context.Context, task client.Task) client.Result {
 	result := client.Result{LeaseToken: task.LeaseToken, Status: "FAILED"}
-	if files.IsAction(task.Action) {
+	if dockermgr.IsTask(task.Action) {
 		result.FileTask = true
-		if task.TimeoutSeconds < 1 || task.TimeoutSeconds > 60 {
+		if task.TimeoutSeconds < 1 || task.TimeoutSeconds > 900 {
 			result.ErrorCode = "INVALID_PAYLOAD"
 			return result
 		}
-		ctx, cancel := context.WithTimeout(parent, min(15*time.Second, time.Duration(task.TimeoutSeconds)*time.Second))
+		ctx, cancel := context.WithTimeout(parent, time.Duration(task.TimeoutSeconds)*time.Second)
+		defer cancel()
+		data, code := dockermgr.ExecuteWithState(ctx, task.Action, task.Payload, e.administrator, e.statePath)
+		if ctx.Err() != nil && code != "" {
+			switch {
+			case task.Action == "DOCKER_WRITE":
+				code = "DOCKER_OUTCOME_UNKNOWN"
+			case errors.Is(parent.Err(), context.Canceled):
+				result.Status, code = "CANCELLED", "FILE_TASK_CANCELLED"
+			default:
+				result.Status, code = "TIMEOUT", "TASK_TIMEOUT"
+			}
+		}
+		if code != "" {
+			result.ErrorCode = code
+			return result
+		}
+		encoded, err := json.Marshal(data)
+		if err != nil || len(encoded) > 800*1024 {
+			result.ErrorCode = "RESULT_TOO_LARGE"
+			return result
+		}
+		result.Status, result.Result = "SUCCESS", json.RawMessage(encoded)
+		return result
+	}
+	if files.IsAction(task.Action) {
+		result.FileTask = true
+		maxSeconds := 60
+		if files.IsArchive(task.Action) || files.IsTransfer(task.Action) {
+			maxSeconds = 900
+		}
+		if task.TimeoutSeconds < 1 || task.TimeoutSeconds > maxSeconds {
+			result.ErrorCode = "INVALID_PAYLOAD"
+			return result
+		}
+		limit := 15 * time.Second
+		if files.IsArchive(task.Action) || files.IsTransfer(task.Action) {
+			limit = 900 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(parent, min(limit, time.Duration(task.TimeoutSeconds)*time.Second))
 		defer cancel()
 		data, code, diagnostic := files.ExecuteDiagnosed(ctx, task.Action, task.Payload, e.statePath, e.administrator)
 		if code != "" {
 			result.ErrorCode = code
 			result.FileStage, result.FileCause = diagnostic.Stage, diagnostic.Cause
+			if errors.Is(parent.Err(), context.Canceled) && (files.IsArchive(task.Action) || files.IsTransfer(task.Action)) &&
+				code != "FILE_WRITE_OUTCOME_UNKNOWN" && code != "FILE_PARTIAL_FAILURE" {
+				result.Status, result.ErrorCode = "CANCELLED", "FILE_TASK_CANCELLED"
+				return result
+			}
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				if files.IsWrite(task.Action) {
 					if code != "FILE_PARTIAL_FAILURE" {

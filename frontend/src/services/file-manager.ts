@@ -12,6 +12,7 @@ export type FileList = { entries: FileEntry[]; total: number; directory: FileEnt
 export type FilePreview = { entry: FileEntry; content: string };
 export type FileEdit = FilePreview & { revision: string };
 export type FileTransfer = 'FILE_RENAME' | 'FILE_COPY' | 'FILE_MOVE' | 'FILE_DUPLICATE';
+export type ArchiveFormat = 'zip' | 'tar' | 'tar.gz' | 'tgz';
 type Location = { root: string; path: string };
 type Requests = {
   FILE_ROOTS: Record<string, never>;
@@ -27,6 +28,8 @@ type Requests = {
   FILE_MOVE: Location & { destination: string };
   FILE_DUPLICATE: Location & { destination: string };
   FILE_DELETE: { root: string; paths: string[] };
+  FILE_ARCHIVE_CREATE: { root: string; paths: string[]; destination: string; format: ArchiveFormat };
+  FILE_ARCHIVE_EXTRACT: Location & { destination: string };
 };
 type Results = {
   FILE_ROOTS: { roots: FileRoot[] }; FILE_LIST: FileList; FILE_STAT: { entry: FileEntry }; FILE_READ: FilePreview;
@@ -34,6 +37,7 @@ type Results = {
   FILE_EDIT: FileEdit; FILE_SAVE: { revision: string };
   FILE_RENAME: { count: number }; FILE_COPY: { count: number }; FILE_MOVE: { count: number };
   FILE_DUPLICATE: { count: number }; FILE_DELETE: { count: number };
+  FILE_ARCHIVE_CREATE: { count: number }; FILE_ARCHIVE_EXTRACT: { count: number };
 };
 type FileTask<A extends keyof Requests> = { id: string; status: TaskStatus; error_message: string | null; result: Results[A] | null };
 export class FileTaskError extends Error {
@@ -42,7 +46,12 @@ export class FileTaskError extends Error {
 
 const taskMessages: Record<string, string> = {
   FILE_PARTIAL_FAILURE: 'Một số mục đã bị xóa trước khi gặp lỗi. Kiểm tra thư mục trước khi thực hiện tiếp.',
-  FILE_OPERATION_LIMIT: 'Thao tác vượt giới hạn 1.000 mục hoặc 64 MiB sao chép. Hãy chia nhỏ thao tác.',
+  FILE_INVALID_ARCHIVE: 'Archive không hợp lệ hoặc chứa mục không được hỗ trợ.',
+  FILE_NO_SPACE: 'VPS không đủ dung lượng trống để hoàn tất archive.',
+  FILE_TASK_CANCELLED: 'Đã hủy tác vụ.',
+  FILE_CHECKSUM_MISMATCH: 'Kích thước hoặc SHA-256 của tệp không khớp.',
+  FILE_STORAGE_UNAVAILABLE: 'Agent chưa kết nối được với kho truyền tệp.',
+  FILE_OPERATION_LIMIT: 'Thao tác vượt giới hạn dung lượng hoặc số mục. Hãy chia nhỏ thao tác.',
   FILE_FORBIDDEN: 'Agent không có quyền truy cập đường dẫn này. Kiểm tra quyền Linux và chế độ workspace qua SSH.',
   FILE_INVALID_PATH: 'Đường dẫn hoặc tên không hợp lệ.', FILE_NOT_FOUND: 'Tệp hoặc thư mục không còn tồn tại.',
   FILE_ALREADY_EXISTS: 'Tên này đã tồn tại. Chọn tên khác.', FILE_NOT_DIRECTORY: 'Đường dẫn không phải thư mục.',
@@ -64,7 +73,7 @@ function delay(ms: number, signal: AbortSignal) {
 }
 
 export async function runFileTask<A extends keyof Requests>(serverId: string, action: A, input: Requests[A], signal: AbortSignal,
-  onStatus?: (status: TaskStatus) => void): Promise<Results[A]> {
+  onStatus?: (status: TaskStatus) => void, onQueued?: (id: string) => void): Promise<Results[A]> {
   const path = `/servers/${serverId}/files/tasks`;
   const isWrite = !(['FILE_ROOTS', 'FILE_LIST', 'FILE_STAT', 'FILE_READ', 'FILE_EDIT'] as const as readonly string[]).includes(action);
   const deadline = Date.now() + 660_000;
@@ -72,6 +81,7 @@ export async function runFileTask<A extends keyof Requests>(serverId: string, ac
   try {
     let { data: { data: task } } = await api.post<ApiSuccess<FileTask<A>>>(path, { action, input, requestId: crypto.randomUUID() }, { signal });
     queued = true;
+    onQueued?.(task.id);
     if (task.status === 'SUCCESS' && !task.result) {
       ({ data: { data: task } } = await api.get<ApiSuccess<FileTask<A>>>(`${path}/${task.id}`, { signal }));
     }
@@ -86,7 +96,7 @@ export async function runFileTask<A extends keyof Requests>(serverId: string, ac
       wait = Math.min(30_000, Math.round(wait * 1.55));
     }
     if (task.status !== 'SUCCESS' || !task.result) {
-      throw new FileTaskError(task.error_message ?? 'UNKNOWN_FILE_TASK');
+      throw new FileTaskError(task.status === 'CANCELLED' ? 'FILE_TASK_CANCELLED' : task.error_message ?? 'UNKNOWN_FILE_TASK');
     }
     return task.result;
   } catch (error) {
@@ -95,4 +105,12 @@ export async function runFileTask<A extends keyof Requests>(serverId: string, ac
     if (isWrite && (queued || !error.response || error.response.status >= 500)) throw new FileTaskError('FILE_WRITE_OUTCOME_UNKNOWN');
     throw new Error(getApiErrorMessage(error, 'Không thể hoàn tất thao tác tệp.'));
   }
+}
+
+export async function cancelQueuedArchive(serverId: string, taskId: string) {
+  try {
+    const { data } = await api.delete<ApiSuccess<{ pending?: boolean }>>(`/servers/${serverId}/files/tasks/${taskId}`);
+    return data.data;
+  }
+  catch (error) { throw new Error(getApiErrorMessage(error, 'Không thể hủy tác vụ nén.')); }
 }

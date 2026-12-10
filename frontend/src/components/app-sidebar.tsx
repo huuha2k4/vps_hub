@@ -44,6 +44,7 @@ export const SIDEBAR_GROUPS: NavGroup[] = [
       { to: '/dashboard', label: 'Trang chủ', icon: LayoutDashboard },
       { to: '/servers', label: 'Máy chủ', icon: Server },
       { to: '/files', label: 'Quản lý tệp', icon: FolderTree },
+      { to: '/docker', label: 'Docker Manager', icon: Boxes },
       { to: '/activity', label: 'Nhật ký hoạt động', icon: Activity },
     ],
   },

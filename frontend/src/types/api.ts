@@ -112,7 +112,10 @@ export type AgentInfo = Connection & AgentVersionStatus & {
   architecture: string | null;
   fileManagerSupported?: boolean;
   advancedFileManagerSupported?: boolean;
+  archiveManagerSupported?: boolean;
+  fileTransferAvailable?: boolean;
   fileManagerAvailable?: boolean;
+  dockerManagerAvailable?: boolean;
   permissions?: AgentPermissions | null;
 };
 

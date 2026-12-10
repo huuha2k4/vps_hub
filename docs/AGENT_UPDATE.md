@@ -46,7 +46,15 @@ Kiểm thử trên VM Ubuntu 24.04 và 26.04 dùng systemd thật. Cả hai VM x
 
 ## Phát hành có chữ ký
 
-Build ứng viên từ `agent/` bằng `VERSION=0.5.2 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte. Dùng quy trình GitHub Release hiện tại khi bản phát hành đã được phê duyệt.
+Bản ứng viên v0.6.0 có Archive Manager và truyền tệp qua R2 khi Backend đã bật cấu hình bucket. Khi nâng cấp qua installer đã ký, cơ chế giữ mode từ v0.5.1 tiếp tục áp dụng. Xem [Kiến trúc truyền tệp Phase 3.3](FILE_TRANSFER_ARCHITECTURE.md).
+
+Build ứng viên từ `agent/` bằng `VERSION=0.6.0 sh scripts/build.sh`. Script tạo hai binary Linux và `SHA256SUMS` trong `agent/dist/`. Ký manifest để tạo `SHA256SUMS.sig` dạng nhị phân 64 byte. Dùng quy trình GitHub Release hiện tại khi bản phát hành đã được phê duyệt.
+
+## Agent v0.7.0
+
+Docker Manager cần Backend Phase 4.1 và Agent v0.7.0. File Manager và monitoring vẫn dùng chung các API hiện có. Dùng `VERSION=0.7.0 sh scripts/build.sh` để build ứng viên. Hai binary và manifest có chữ ký nằm trong `agent/dist/v0.7.0/`.
+
+Khi phát hành đã được duyệt, chạy installer đã xác minh qua SSH với `--update --version 0.7.0`. Giữ nguyên chế độ Administrator hoặc Standard, danh tính Agent và cấu hình MQTT hiện có. Kiểm tra phiên bản, trạng thái kết nối và tải Tổng quan trong Docker Manager. Docker Engine phải được cài trên VPS trước. Lệnh nâng cấp Agent giữ nguyên quyền Docker socket. Xem [Kiến trúc Docker Manager](DOCKER_MANAGER_ARCHITECTURE.md).
 
 Trên máy Windows giữ khóa VPSHub, chạy từ thư mục gốc repository:
 

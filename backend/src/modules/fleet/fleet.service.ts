@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { checkedDockerInput, checkedDockerProgress, dockerAction, type DockerRequestDto } from './docker-contracts';
+import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ENV, type Env } from '../../config/env';
@@ -13,7 +14,8 @@ import { MqttBroker } from './mqtt-broker';
 import { AgentRelease } from './agent-release';
 import { compareVersions } from '../../common/utils/agent-version';
 import { FileCache } from './file-cache';
-import { checkedFileInput, checkedFileResult, fileAction, fileActions, fileActionsFor, supportsFiles, supportsAdvancedFiles, writeFileActions as writeActions, type FileRequestDto, type FileResultDto } from './file-contracts';
+import { archiveAction, cancellableTask, supportsDocker, checkedDownload, checkedFileInput, checkedFileResult, checkedTransferPath, fileAction, fileActions, fileActionsFor, supportsFiles, supportsAdvancedFiles, supportsArchives, transferAction, writeFileActions as writeActions, type BeginDownloadDto, type BeginUploadDto, type FileRequestDto, type FileResultDto } from './file-contracts';
+import { readR2Configuration, R2Storage } from './r2-storage';
 
 type Tx = Prisma.TransactionClient;
 const agentFields = { id: true, server_id: true, version: true, status: true,
@@ -28,6 +30,14 @@ const allActions = [...actions, ...fileActions];
 const heartbeatSeconds = 300;
 const queueLifetimeMs = 10 * 60_000;
 const heartbeatFreshMs = 900_000;
+const transferPartBytes = 16 * 1024 * 1024;
+const boundedSetting = (name: string, fallback: number, min: number, max: number) => {
+  const value = Number(process.env[name]);
+  return Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback;
+};
+const r2Object = (server: string, id: string) => `vpshub-transfers/${server}/${id}`;
+const transferUnavailable = () => apiError(503, 'FILE_STORAGE_UNAVAILABLE', 'Kho truyền tệp chưa khả dụng.');
+type UploadGrant = BeginUploadDto & { key: string; uploadId?: string; taskId?: string };
 const agentPresenceFields = { ...agentFields, token_hash: true } as const;
 type PresenceAgent = Pick<agents, keyof typeof agentPresenceFields>;
 type Presence = { status: ConnectionStatus; seen: Date | null };
@@ -56,7 +66,7 @@ function publicTask(task: agent_tasks) {
   const expired = task.status === 'PENDING' && queueExpiresAt && queueExpiresAt.getTime() <= Date.now();
   const leaseExpired = fileAction(task.action) && task.status === 'RUNNING' && task.lease_expires_at && task.lease_expires_at.getTime() <= Date.now();
   return { ...fields, queueExpiresAt, ...(expired || leaseExpired ? { status: 'TIMEOUT', error_message: expired ? 'TASK_QUEUE_EXPIRED'
-    : writeActions.includes(task.action) ? 'FILE_WRITE_OUTCOME_UNKNOWN' : 'TASK_TIMEOUT',
+    : task.action === 'DOCKER_WRITE' ? 'DOCKER_OUTCOME_UNKNOWN' : writeActions.includes(task.action) ? 'FILE_WRITE_OUTCOME_UNKNOWN' : 'TASK_TIMEOUT',
     completed_at: expired ? queueExpiresAt : task.lease_expires_at } : {}) };
 }
 
@@ -65,15 +75,23 @@ function pageResult<T>(items: T[], query: PageDto, total: number) {
 }
 
 @Injectable()
-export class FleetService {
+export class FleetService implements OnModuleDestroy {
   private readonly serversTable: Prisma.Sql;
   private readonly tasksTable: Prisma.Sql;
+  private readonly r2?: R2Storage;
+  private readonly transferMax = boundedSetting('FILE_TRANSFER_MAX_MIB', 1024, 1, 1024) * 1024 ** 2;
+  private readonly transferSeconds = boundedSetting('FILE_TRANSFER_SESSION_SECONDS', 2700, 300, 7200);
+  private readonly transferSlots = boundedSetting('FILE_TRANSFER_MAX_CONCURRENT', 2, 1, 3);
 
   constructor(private readonly db: Database, @Inject(ENV) private readonly env: Env, private readonly state: AgentState,
     private readonly mqtt: MqttBroker, private readonly release: AgentRelease, private readonly files: FileCache) {
     this.serversTable = Prisma.raw(`"${env.databaseSchema}"."servers"`);
     this.tasksTable = Prisma.raw(`"${env.databaseSchema}"."agent_tasks"`);
+    const config = readR2Configuration();
+    if (config) this.r2 = new R2Storage(config);
   }
+
+  onModuleDestroy() { this.r2?.close(); }
 
   private connection(server: Pick<servers, 'status' | 'last_seen_at' | 'updated_at'>, agent?: PresenceAgent, presence?: Presence,
     broker?: 'ONLINE' | 'OFFLINE' | 'UNKNOWN', brokerAt?: Date) {
@@ -266,6 +284,9 @@ export class FleetService {
     return { ...fields, ...connection, last_seen_at: connection.lastContactAt, architecture: server.architecture,
       permissions: details?.version === agent.version ? details.permissions ?? null : null,
       fileManagerSupported: supportsFiles(agent.version), advancedFileManagerSupported: supportsAdvancedFiles(agent.version),
+      archiveManagerSupported: supportsArchives(agent.version),
+      dockerManagerAvailable: Boolean(this.env.redisUrl && this.env.redisToken && supportsDocker(agent.version)),
+      fileTransferAvailable: Boolean(this.r2 && this.env.redisUrl && this.env.redisToken && supportsArchives(agent.version)),
       fileManagerAvailable: Boolean(this.env.redisUrl && this.env.redisToken),
       ...this.release.status(agent.version, release) };
   }
@@ -335,7 +356,16 @@ export class FleetService {
   }
 
   async enqueueFile(userId: string, id: string, request: FileRequestDto) {
-    const input = checkedFileInput(request);
+    if (transferAction(request.action)) throw apiError(400, 'FILE_INVALID_PATH', 'Hãy dùng API phiên truyền tệp.');
+    return this.enqueueFileTask(userId, id, request, checkedFileInput(request));
+  }
+
+  async enqueueDocker(userId: string, id: string, request: DockerRequestDto) {
+    const { action, input, timeout } = checkedDockerInput(request.input);
+    return this.enqueueFileTask(userId, id, { ...request, action }, input, timeout);
+  }
+
+  private async enqueueFileTask(userId: string, id: string, request: FileRequestDto, input: Record<string, unknown>, timeout?: number) {
     const server = await this.owned(this.db, userId, id);
     const active = await this.db.agents.findFirst({ where: { server_id: id, status: 'ACTIVE', revoked_at: null }, select: agentPresenceFields });
     if (!active || server.status === 'DISABLED') throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
@@ -361,46 +391,198 @@ export class FleetService {
         { status: 'PENDING', created_at: { gt: new Date(now.getTime() - queueLifetimeMs) } },
         { status: 'RUNNING', lease_expires_at: { gt: now } },
       ] } });
-      if (pending >= 3) throw apiError(429, 'FILE_QUEUE_BUSY', 'Đang có thao tác tệp chờ Agent xử lý.');
+      if (pending >= (dockerAction(request.action) ? 1 : 3)) throw apiError(429, 'FILE_QUEUE_BUSY', 'Đang có thao tác tệp chờ Agent xử lý.');
       const task = await tx.agent_tasks.create({ data: { server_id: id, requested_by: userId, agent_id: agent.id,
-        action: request.action, idempotency_key, max_attempts: 1, timeout_seconds: 15 } });
-      await this.files.put(task, 'input', input);
-      await this.audit(tx, locked, request.action, 'USER', task.id, task.id);
+        action: request.action, idempotency_key, max_attempts: 1, timeout_seconds: timeout ?? (archiveAction(request.action) || transferAction(request.action) ? 900 : 15) } });
+      await this.files.put(task, 'input', input, transferAction(request.action) ? 1800 : 720);
+      const auditAction = dockerAction(request.action) ? `${request.action}_${String(input.operation).replaceAll('-', '_').toUpperCase()}` : request.action;
+      await this.audit(tx, locked, auditAction, 'USER', task.id, task.id);
       return { task, created: true };
     }, { timeout: 8000 });
     if (created) await Promise.all([this.state.signal(active.token_hash), this.mqtt.publish(active.id)]);
     return publicTask(task);
   }
 
-  async fileTask(userId: string, serverId: string, taskId: string) {
+  private storage() {
+    if (!this.r2 || !this.env.redisUrl || !this.env.redisToken) throw transferUnavailable();
+    return this.r2;
+  }
+
+  async beginUpload(userId: string, serverId: string, input: BeginUploadDto) {
+    checkedTransferPath(input.root, input.path);
+    if (input.size > this.transferMax) throw apiError(413, 'FILE_OPERATION_LIMIT', 'Tệp vượt giới hạn tải lên đã cấu hình.');
+    const r2 = this.storage();
+    const agent = await this.getAgent(userId, serverId);
+    if (!agent || agent.status !== 'ACTIVE' || !agent.fileTransferAvailable || agent.connectionStatus === 'OFFLINE') {
+      throw apiError(409, 'AGENT_UNAVAILABLE', 'Agent chưa sẵn sàng để tải lên.');
+    }
+    const id = randomUUID();
+    const scope = { id, server_id: serverId, requested_by: userId };
+    const key = r2Object(serverId, id);
+    if (!await this.files.reserveUpload(scope, this.transferSlots, this.transferSeconds)) {
+      throw apiError(429, 'FILE_QUEUE_BUSY', 'Đã đạt giới hạn phiên tải lên đồng thời của VPS.');
+    }
+    let uploadId: string | undefined;
+    try {
+      if (input.size === 0) await r2.empty(key);
+      else {
+        uploadId = (await r2.begin(key)).UploadId;
+        if (!uploadId) throw transferUnavailable();
+      }
+      await this.files.put(scope, 'upload', { ...input, key, uploadId }, this.transferSeconds);
+    } catch {
+      if (uploadId) await r2.abort(key, uploadId).catch(() => undefined);
+      else if (input.size === 0) await r2.delete(key).catch(() => undefined);
+      await this.files.releaseUpload(scope).catch(() => undefined);
+      throw transferUnavailable();
+    }
+    return { id, partSize: transferPartBytes };
+  }
+
+  private async uploadGrant(userId: string, serverId: string, id: string) {
+    await this.owned(this.db, userId, serverId);
+    const scope = { id, server_id: serverId, requested_by: userId };
+    const grant = await this.files.get(scope, 'upload') as UploadGrant | null;
+    if (!grant) throw apiError(404, 'FILE_TRANSFER_EXPIRED', 'Phiên tải lên hết hạn hoặc không tồn tại.');
+    return { scope, grant };
+  }
+
+  async uploadPart(userId: string, serverId: string, id: string, part: number) {
+    const r2 = this.storage();
+    const { grant } = await this.uploadGrant(userId, serverId, id);
+    const remaining = grant.size - (part - 1) * transferPartBytes;
+    if (!grant.uploadId || grant.taskId || part < 1 || remaining <= 0) {
+      throw apiError(409, 'FILE_TRANSFER_PART_INVALID', 'Phần tải lên không hợp lệ.');
+    }
+    return { url: await r2.partURL(grant.key, grant.uploadId, part, Math.min(remaining, transferPartBytes)) };
+  }
+
+  async finishUpload(userId: string, serverId: string, id: string) {
+    const r2 = this.storage();
+    const { scope, grant: initial } = await this.uploadGrant(userId, serverId, id);
+    if (initial.taskId) return { id: initial.taskId };
+    if (!await this.files.lockUpload(scope)) throw apiError(409, 'FILE_TRANSFER_BUSY', 'Phiên tải lên đang được xử lý.');
+    const { grant } = await this.uploadGrant(userId, serverId, id);
+    if (grant.taskId) return { id: grant.taskId };
+    const readable = await r2.head(grant.key).catch((error: { $metadata?: { httpStatusCode?: number } }) => {
+      if (error.$metadata?.httpStatusCode === 404) return null;
+      throw transferUnavailable();
+    });
+    if (!readable && grant.uploadId) {
+      const { Parts: parts = [], IsTruncated } = await r2.listParts(grant.key, grant.uploadId).catch(() => { throw transferUnavailable(); });
+      if (IsTruncated || parts.length !== Math.ceil(grant.size / transferPartBytes) || parts.some((part, index) =>
+        part.PartNumber !== index + 1 || !part.ETag || part.Size !== Math.min(transferPartBytes, grant.size - index * transferPartBytes))) {
+        throw apiError(409, 'FILE_TRANSFER_INCOMPLETE', 'Phiên tải lên còn thiếu dữ liệu.');
+      }
+      await r2.complete(grant.key, grant.uploadId, parts.map(part => ({ PartNumber: part.PartNumber!, ETag: part.ETag! })))
+        .catch(() => { throw transferUnavailable(); });
+    }
+    const info = readable ?? await r2.head(grant.key).catch(() => { throw transferUnavailable(); });
+    if (info.ContentLength !== grant.size) throw apiError(409, 'FILE_CHECKSUM_MISMATCH', 'Kích thước tệp trên R2 không khớp.');
+    const task = await this.enqueueFileTask(userId, serverId, { action: 'FILE_IMPORT_R2', input: {}, requestId: id }, {
+      root: grant.root, path: grant.path, key: grant.key, size: grant.size, checksum: grant.checksum, conflict: grant.conflict,
+    });
+    await this.files.put(scope, 'upload', { ...grant, taskId: task.id });
+    await this.files.releaseUpload(scope).catch(() => undefined);
+    return { id: task.id };
+  }
+
+  async cancelUpload(userId: string, serverId: string, id: string) {
+    const r2 = this.storage();
+    const { scope } = await this.uploadGrant(userId, serverId, id);
+    if (!await this.files.lockUpload(scope)) throw apiError(409, 'FILE_TRANSFER_BUSY', 'Phiên tải lên đang được xử lý.');
+    const { grant } = await this.uploadGrant(userId, serverId, id);
+    if (grant.taskId || await this.db.agent_tasks.findUnique({ where: { server_id_idempotency_key: { server_id: serverId, idempotency_key: `file:${id}` } } })) {
+      throw apiError(409, 'FILE_TRANSFER_BUSY', 'Agent đã được giao tác vụ ghi tệp.');
+    }
+    if (grant.uploadId) await r2.abort(grant.key, grant.uploadId).catch((error: { $metadata?: { httpStatusCode?: number } }) => {
+      if (error.$metadata?.httpStatusCode !== 404) throw transferUnavailable();
+    });
+    await r2.delete(grant.key).catch(() => { throw transferUnavailable(); });
+    await this.files.deleteUpload(scope);
+    await this.files.releaseUpload(scope).catch(() => undefined);
+    return { ok: true };
+  }
+
+  async beginDownload(userId: string, serverId: string, request: BeginDownloadDto) {
+    this.storage();
+    const input = checkedDownload(request.input);
+    const filename = typeof input.path === 'string' ? input.path.split('/').at(-1)! : 'vpshub-download.zip';
+    return this.enqueueFileTask(userId, serverId, { action: 'FILE_EXPORT_R2', input: {}, requestId: request.requestId },
+      { ...input, key: r2Object(serverId, request.requestId), filename });
+  }
+
+  async fileTask(userId: string, serverId: string, taskId: string, docker = false) {
     const server = await this.owned(this.db, userId, serverId);
     const task = await this.db.agent_tasks.findFirst({ where: { id: taskId, server_id: serverId, requested_by: userId, action: { in: [...fileActions] } } });
-    if (!task) throw apiError(404, 'TASK_NOT_FOUND', 'Không tìm thấy thao tác tệp.');
-    if (task.status !== 'SUCCESS') return { ...publicTask(task), result: null };
+    if (!task || dockerAction(task.action) !== docker) throw apiError(404, 'TASK_NOT_FOUND', 'Không tìm thấy thao tác tệp.');
+    const progress = docker && task.started_at
+      ? await this.files.get(task, 'progress').catch(() => null)
+      : null;
+    if (task.status !== 'SUCCESS') return { ...publicTask(task), result: null, ...(progress ?? {}) };
     const agent = server.status !== 'DISABLED' && task.agent_id && await this.db.agents.findFirst({
       where: { id: task.agent_id, server_id: serverId, status: 'ACTIVE', revoked_at: null }, select: { id: true },
     });
     if (!agent) throw apiError(409, 'AGENT_UNAVAILABLE', 'Máy chủ chưa có Agent hoạt động.');
     const result = await this.files.get(task, 'result');
     if (!result) throw apiError(410, 'FILE_RESULT_EXPIRED', 'Dữ liệu tạm đã hết hạn. Hãy mở lại tệp hoặc thư mục.');
-    return { ...publicTask(task), result };
+    if (task.action === 'FILE_EXPORT_R2') {
+      const input = await this.files.get(task, 'input');
+      if (typeof input?.key !== 'string' || typeof input.filename !== 'string') throw transferUnavailable();
+      const url = await this.storage().getURL(input.key, input.filename);
+      return { ...publicTask(task), result: { ...result, url, filename: input.filename } };
+    }
+    return { ...publicTask(task), result, ...(progress ?? {}) };
+  }
+
+  async cancelQueuedArchive(userId: string, serverId: string, taskId: string, docker = false) {
+    return this.db.$transaction(async tx => {
+      const server = await this.lock(tx, serverId, userId);
+      const task = await tx.agent_tasks.findFirst({ where: { id: taskId, server_id: serverId, requested_by: userId } });
+      if (!task || !cancellableTask(task.action) || dockerAction(task.action) !== docker) throw apiError(404, 'TASK_NOT_FOUND', 'Không tìm thấy tác vụ tệp.');
+      if (task.status === 'CANCELLED') return { ok: true };
+      if (task.status === 'RUNNING' && task.lease_expires_at && task.lease_expires_at > new Date()) {
+        await this.files.requestCancel(task);
+        return { ok: true, pending: true };
+      }
+      const cancelled = await tx.agent_tasks.updateMany({ where: { id: taskId, status: 'PENDING', started_at: null },
+        data: { status: 'CANCELLED', completed_at: new Date() } });
+      if (!cancelled.count) throw apiError(409, 'FILE_ARCHIVE_ALREADY_CLAIMED', 'Agent đã nhận tác vụ hoặc tác vụ đã kết thúc.');
+      await this.audit(tx, server, docker ? 'DOCKER_TASK_CANCELLED' : 'FILE_ARCHIVE_CANCELLED', 'USER', taskId, taskId);
+      return { ok: true };
+    });
+  }
+
+  async fileControl(identity: AgentIdentity, id: string, leaseToken: string, progress?: unknown[]) {
+    const task = await this.db.agent_tasks.findFirst({ where: { id, server_id: identity.server_id, agent_id: identity.id,
+      lease_token: leaseToken, status: 'RUNNING', lease_expires_at: { gt: new Date() } } });
+    if (!task || !cancellableTask(task.action) || progress !== undefined && !dockerAction(task.action)) throw invalidLease();
+    if (progress !== undefined) await this.files.put(task, 'progress', { progress: checkedDockerProgress(progress) });
+    return { cancel: await this.files.isCancellationRequested(task) };
   }
 
   async fileResult(identity: AgentIdentity, id: string, input: FileResultDto) {
-    return this.db.$transaction(async tx => {
+    const cleanup = await this.db.$transaction(async tx => {
       const { server, agent } = await this.current(tx, identity);
       const task = await tx.agent_tasks.findFirst({ where: { id, server_id: server.id, agent_id: agent.id } });
       const now = new Date();
       if (!task || !fileAction(task.action) || task.lease_token !== input.leaseToken) throw invalidLease();
       const result = checkedFileResult(task.action, input);
-      if (task.completed_at && task.status === input.status && task.error_message === (input.errorCode ?? null)) return { ok: true };
+      if (task.completed_at && task.status === input.status && task.error_message === (input.errorCode ?? null)) return undefined;
       if (task.status !== 'RUNNING' || !task.lease_expires_at || task.lease_expires_at <= now) throw invalidLease();
       if (result) await this.files.put(task, 'result', result);
       await tx.agent_tasks.update({ where: { id }, data: { status: input.status, completed_at: now,
         lease_expires_at: null, error_message: input.errorCode ?? null } });
       await this.audit(tx, server, `${task.action}_FINISHED`, 'AGENT', id, id, result ? 'SUCCESS' : 'FAILED');
-      return { ok: true };
+      return task.action === 'FILE_IMPORT_R2' ? task : undefined;
     }, { timeout: 8000 });
+    if (cleanup && this.r2) {
+      try {
+        const data = await this.files.get(cleanup, 'input');
+        if (typeof data?.key === 'string') await this.r2.delete(data.key);
+      } catch { /* Bucket lifecycle handles any object that could not be removed here. */ }
+    }
+    return { ok: true };
   }
 
   private async expirePending(tx: Tx, serverId: string, agentId: string, now: Date) {
@@ -613,8 +795,9 @@ export class FleetService {
       const expired = await tx.agent_tasks.findMany({ where: { ...scope, status: 'RUNNING', lease_expires_at: { lte: now } },
         select: { id: true, action: true, attempt_count: true, max_attempts: true, created_at: true } });
       const exhausted = expired.filter((row) => fileAction(row.action) || !supportedAction(row.action) || row.attempt_count >= row.max_attempts || row.created_at <= cutoff);
-      for (const error_message of ['TASK_TIMEOUT', 'FILE_WRITE_OUTCOME_UNKNOWN']) {
-        const ids = exhausted.filter(row => writeActions.includes(row.action) === (error_message === 'FILE_WRITE_OUTCOME_UNKNOWN')).map(row => row.id);
+      for (const error_message of ['TASK_TIMEOUT', 'FILE_WRITE_OUTCOME_UNKNOWN', 'DOCKER_OUTCOME_UNKNOWN']) {
+        const ids = exhausted.filter(row => (row.action === 'DOCKER_WRITE' ? 'DOCKER_OUTCOME_UNKNOWN'
+          : writeActions.includes(row.action) ? 'FILE_WRITE_OUTCOME_UNKNOWN' : 'TASK_TIMEOUT') === error_message).map(row => row.id);
         if (ids.length) await tx.agent_tasks.updateMany({ where: { id: { in: ids } },
           data: { status: 'TIMEOUT', completed_at: now, error_message, lease_token: null, lease_expires_at: null } });
       }
@@ -633,7 +816,12 @@ export class FleetService {
           await tx.agent_tasks.update({ where: { id: next.id }, data: { status: 'FAILED', completed_at: now, error_message: 'FILE_INPUT_UNAVAILABLE' } });
           return { task: null, pollIntervalSeconds: 5, busy: true };
         }
-        payload = cached as Prisma.JsonObject;
+        if (transferAction(next.action)) {
+          const { key, filename: _filename, ...input } = cached;
+          if (typeof key !== 'string' || !this.r2) throw transferUnavailable();
+          const url = next.action === 'FILE_IMPORT_R2' ? await this.r2.getURL(key, undefined, 1200) : await this.r2.exportURL(key);
+          payload = { ...input, url } as Prisma.JsonObject;
+        } else payload = cached as Prisma.JsonObject;
       }
       if (!syncIdle && (!version || version === agent.version)) await this.touch(tx, server, agent, now);
       const leaseToken = randomUUID();

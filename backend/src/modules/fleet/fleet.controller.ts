@@ -1,5 +1,5 @@
 import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, Header, HttpCode, Injectable,
-  Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+  Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { CurrentUser, Public, RateLimit, type AuthRequest, type Principal } from '../../common/decorators/auth';
@@ -12,7 +12,8 @@ import { AgentState } from './agent-state';
 import { AgentTransport } from './agent-transport';
 import { hashToken } from '../../common/utils/credentials';
 import { RedisUnavailable } from '../../common/utils/redis-rest';
-import { FileRequestDto, FileResultDto } from './file-contracts';
+import { BeginDownloadDto, BeginUploadDto, FileControlDto, FileRequestDto, FileResultDto } from './file-contracts';
+import { DockerRequestDto } from './docker-contracts';
 
 type AgentRequest = AuthRequest & { agentHash: string };
 
@@ -52,6 +53,26 @@ export class ServersController {
     return this.fleet.list(user.id, query);
   }
 
+  @Post(':id/docker/tasks')
+  @HttpCode(202)
+  @Header('Cache-Control', 'no-store')
+  @RateLimit('file-task')
+  enqueueDocker(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() input: DockerRequestDto) {
+    return this.fleet.enqueueDocker(user.id, id, input);
+  }
+
+  @Get(':id/docker/tasks/:taskId')
+  @Header('Cache-Control', 'no-store')
+  dockerTask(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('taskId', ParseUUIDPipe) taskId: string) {
+    return this.fleet.fileTask(user.id, id, taskId, true);
+  }
+
+  @Delete(':id/docker/tasks/:taskId')
+  @Header('Cache-Control', 'no-store')
+  cancelDocker(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('taskId', ParseUUIDPipe) taskId: string) {
+    return this.fleet.cancelQueuedArchive(user.id, id, taskId, true);
+  }
+
   @Post(':id/files/tasks')
   @HttpCode(202)
   @RateLimit('file-task')
@@ -59,10 +80,49 @@ export class ServersController {
     return this.fleet.enqueueFile(user.id, serverId, input);
   }
 
+  @Post(':id/files/uploads')
+  @Header('Cache-Control', 'no-store')
+  @RateLimit('file-task')
+  beginUpload(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string, @Body() input: BeginUploadDto) {
+    return this.fleet.beginUpload(user.id, serverId, input);
+  }
+
+  @Get(':id/files/uploads/:uploadId/parts/:part')
+  @Header('Cache-Control', 'no-store')
+  uploadPart(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string,
+    @Param('uploadId', ParseUUIDPipe) uploadId: string, @Param('part', ParseIntPipe) part: number) {
+    return this.fleet.uploadPart(user.id, serverId, uploadId, part);
+  }
+
+  @Post(':id/files/uploads/:uploadId/complete')
+  @HttpCode(202)
+  @Header('Cache-Control', 'no-store')
+  finishUpload(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string, @Param('uploadId', ParseUUIDPipe) uploadId: string) {
+    return this.fleet.finishUpload(user.id, serverId, uploadId);
+  }
+
+  @Delete(':id/files/uploads/:uploadId')
+  cancelUpload(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string, @Param('uploadId', ParseUUIDPipe) uploadId: string) {
+    return this.fleet.cancelUpload(user.id, serverId, uploadId);
+  }
+
+  @Post(':id/files/downloads')
+  @HttpCode(202)
+  @Header('Cache-Control', 'no-store')
+  @RateLimit('file-task')
+  beginDownload(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string, @Body() input: BeginDownloadDto) {
+    return this.fleet.beginDownload(user.id, serverId, input);
+  }
+
   @Get(':id/files/tasks/:taskId')
   @Header('Cache-Control', 'no-store')
   fileTask(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string, @Param('taskId', ParseUUIDPipe) taskId: string) {
     return this.fleet.fileTask(user.id, serverId, taskId);
+  }
+
+  @Delete(':id/files/tasks/:taskId')
+  cancelQueuedArchive(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) serverId: string, @Param('taskId', ParseUUIDPipe) taskId: string) {
+    return this.fleet.cancelQueuedArchive(user.id, serverId, taskId);
   }
 
   @Get(':id')
@@ -218,6 +278,14 @@ export class AgentController {
   @ApiBearerAuth('agent')
   async fileResult(@Req() request: AgentRequest, @Param('id', ParseUUIDPipe) id: string, @Body() input: FileResultDto) {
     return this.fleet.fileResult(await this.fleet.authenticateHash(request.agentHash), id, input);
+  }
+
+  @Post('file-tasks/:id/control')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @UseGuards(AgentGuard)
+  async fileControl(@Req() request: AgentRequest, @Param('id', ParseUUIDPipe) id: string, @Body() input: FileControlDto) {
+    return this.fleet.fileControl(await this.fleet.authenticateHash(request.agentHash), id, input.leaseToken, input.progress);
   }
 
   @Post('revoke')
