@@ -491,6 +491,8 @@ function ServerDetail({ id }: { id: string }) {
                 ))}
               </dl>
             </section>
+
+            {agent && <AgentPermissionCard agent={agent} />}
           </aside>
         </div>
       )}
