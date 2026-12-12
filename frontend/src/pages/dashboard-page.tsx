@@ -5,6 +5,7 @@ import {
   ArrowRight,
   BarChart3,
   Boxes,
+  Clock,
   Cpu,
   ExternalLink,
   GitBranch,
@@ -12,6 +13,8 @@ import {
   HardDrive,
   Info,
   Link2Off,
+  MemoryStick,
+  MoreHorizontal,
   Play,
   Plus,
   Power,
@@ -69,6 +72,7 @@ export function DashboardPage() {
   const metricsQueries = useQueries({ queries: resourceServers.map((server) => ({
     ...monitoringQuery, queryKey: ['server-metrics', server.id], queryFn: ({ signal }) => getServerMetrics(server.id, signal),
   })) });
+  const metricsByServerId = new Map(resourceServers.map((srv, idx) => [srv.id, metricsQueries[idx]?.data]));
 
   const stats = useMemo(() => {
     const online = servers.filter((s) => s.connectionStatus === 'ONLINE').length;
@@ -307,48 +311,154 @@ export function DashboardPage() {
               </div>
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-800/80">
-                {servers.slice(0, 6).map((server) => (
-                  <div
-                    key={server.id}
-                    className="flex flex-col gap-3 px-5 py-3.5 transition hover:bg-slate-50/70 sm:flex-row sm:items-center sm:justify-between dark:hover:bg-slate-900/40"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:text-blue-400">
-                        <Server className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Link
-                            to={`/servers/${server.id}`}
-                            className="truncate text-sm font-semibold text-slate-900 hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
-                          >
-                            {server.name}
-                          </Link>
-                          <ServerStatusBadge status={server.connectionStatus} />
-                        </div>
-                        <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                          {server.public_ip || server.hostname || 'Chưa có IP'} •{' '}
-                          {server.os_name ? `${server.os_name} ${server.os_version ?? ''}`.trim() : 'Chưa đồng bộ OS'}
-                        </p>
-                      </div>
-                    </div>
+                {servers.slice(0, 6).map((server) => {
+                  const srvMetrics = metricsByServerId.get(server.id);
+                  const cpuPct = srvMetrics ? Math.min(100, Math.max(0, srvMetrics.cpu_usage)) : 0;
+                  const ramPct = srvMetrics ? calcPercent(srvMetrics.ram_used_bytes, srvMetrics.ram_total_bytes) : 0;
+                  const isDisconnected =
+                    server.connectionStatus === 'OFFLINE' ||
+                    server.connectionStatus === 'DISABLED' ||
+                    server.connectionStatus === 'PENDING';
 
-                    <div className="flex items-center justify-between gap-4 sm:justify-end">
-                      <div className="text-right text-xs text-slate-500 dark:text-slate-400">
-                        <p>{server.cpu_cores ? `${server.cpu_cores} vCPU` : '—'} • {formatBytes(server.total_ram_bytes)}</p>
-                        <p className="text-[11px]">{formatRelativeTime(server.lastContactAt ?? server.last_seen_at)}</p>
+                  return (
+                    <div
+                      key={server.id}
+                      className="px-4 py-3.5 transition hover:bg-slate-50/70 sm:px-5 dark:hover:bg-slate-900/40"
+                    >
+                      {/* Mobile Card Layout */}
+                      <div className="space-y-2.5 sm:hidden">
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:text-blue-400">
+                              <Server className="h-4 w-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Link
+                                  to={`/servers/${server.id}`}
+                                  className="truncate text-sm font-semibold text-slate-900 hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
+                                >
+                                  {server.name}
+                                </Link>
+                                <ServerStatusBadge status={server.connectionStatus} />
+                              </div>
+                              <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                                {server.public_ip || server.hostname || 'Chưa có IP'} •{' '}
+                                {server.os_name ? `${server.os_name} ${server.os_version ?? ''}`.trim() : 'Chưa đồng bộ OS'}
+                              </p>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/servers/${server.id}`)}
+                            aria-label={`Chi tiết ${server.name}`}
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                          >
+                            <MoreHorizontal className="h-4 w-4" />
+                          </button>
+                        </div>
+
+                        {/* 3-column spec & time strip */}
+                        <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-[#090f1d] dark:text-slate-300">
+                          <div className="flex items-center gap-1.5 truncate">
+                            <Cpu className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <span className="truncate tabular-nums">{server.cpu_cores ? `${server.cpu_cores} vCPU` : '—'}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 truncate">
+                            <MemoryStick className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <span className="truncate tabular-nums">{formatBytes(server.total_ram_bytes)}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 truncate">
+                            <Clock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <span className="truncate">{formatRelativeTime(server.lastContactAt ?? server.last_seen_at)}</span>
+                          </div>
+                        </div>
+
+                        {/* Bottom metrics or offline strip */}
+                        {isDisconnected ? (
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-[#090f1d]">
+                            <span className="flex min-w-0 items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                              <Info className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+                              <span className="truncate">
+                                {server.connectionStatus === 'PENDING' ? 'Chưa cài đặt Agent' : 'Không thể kết nối đến Agent'}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleRefresh()}
+                              disabled={refreshing}
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            >
+                              <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+                              <span>Kiểm tra lại</span>
+                            </button>
+                          </div>
+                        ) : srvMetrics ? (
+                          <div className="grid grid-cols-[0.85fr_1.15fr] items-center gap-3 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-[#090f1d]">
+                            <div className="flex items-center gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">CPU</span>
+                              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                                <div className="h-full rounded-full bg-emerald-500" style={{ width: `${cpuPct}%` }} />
+                              </div>
+                              <span className="font-medium text-slate-800 tabular-nums dark:text-slate-200">
+                                {cpuPct.toFixed(0)}%
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 border-l border-slate-200 pl-3 dark:border-slate-800">
+                              <span className="text-slate-500 dark:text-slate-400">RAM</span>
+                              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                                <div className="h-full rounded-full bg-blue-500" style={{ width: `${ramPct}%` }} />
+                              </div>
+                              <span className="truncate font-medium text-slate-800 tabular-nums dark:text-slate-200">
+                                {formatBytes(srvMetrics.ram_used_bytes)} ({ramPct}%)
+                              </span>
+                            </div>
+                          </div>
+                        ) : null}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/servers/${server.id}`)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                      >
-                        <span>Chi tiết</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </button>
+
+                      {/* Desktop Row Layout */}
+                      <div className="hidden sm:flex sm:items-center sm:justify-between sm:gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:text-blue-400">
+                            <Server className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                to={`/servers/${server.id}`}
+                                className="truncate text-sm font-semibold text-slate-900 hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
+                              >
+                                {server.name}
+                              </Link>
+                              <ServerStatusBadge status={server.connectionStatus} />
+                            </div>
+                            <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                              {server.public_ip || server.hostname || 'Chưa có IP'} •{' '}
+                              {server.os_name ? `${server.os_name} ${server.os_version ?? ''}`.trim() : 'Chưa đồng bộ OS'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-4">
+                          <div className="text-right text-xs text-slate-500 dark:text-slate-400">
+                            <p>{server.cpu_cores ? `${server.cpu_cores} vCPU` : '—'} • {formatBytes(server.total_ram_bytes)}</p>
+                            <p className="text-[11px]">{formatRelativeTime(server.lastContactAt ?? server.last_seen_at)}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/servers/${server.id}`)}
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <span>Chi tiết</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
