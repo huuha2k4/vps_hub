@@ -85,7 +85,6 @@ export function AgentPermissionCard({ agent }: { agent: AgentInfo }) {
       </span>
     </div>
     <dl className="mt-2 divide-y divide-slate-100 text-xs dark:divide-slate-800">
-      <div className="flex items-baseline justify-between gap-2 py-2"><dt className="text-slate-500 dark:text-slate-400">Chế độ hiện tại</dt><dd className="font-medium">{permissionLabel(report?.mode)}</dd></div>
       <div className="flex items-baseline justify-between gap-2 py-2"><dt className="text-slate-500 dark:text-slate-400">User thực thi</dt><dd className="font-medium">{report ? `${report.user} · UID ${report.uid}` : 'Chưa xác định'}</dd></div>
     </dl>
     {agent.status === 'ACTIVE' && (
