@@ -261,14 +261,14 @@ export function DashboardPage() {
       </section>
 
       {/* Main Bento Grid */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.65fr_1fr]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.65fr_1fr] xl:items-stretch">
         {/* Left Column */}
-        <div className="space-y-5">
+        <div className="flex min-h-0 flex-col gap-5">
           <section
             aria-label="Máy chủ của bạn"
-            className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#0d1424]"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#0d1424]"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800/80">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800/80">
               <div className="flex items-center gap-2">
                 <Server className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -310,8 +310,8 @@ export function DashboardPage() {
                 </EmptyState>
               </div>
             ) : (
-              <div className="divide-y divide-slate-200 dark:divide-slate-800/80">
-                {servers.slice(0, 6).map((server) => {
+              <div className="min-h-0 divide-y divide-slate-200 xl:h-0 xl:min-h-[240px] xl:flex-1 xl:overflow-y-auto dark:divide-slate-800/80">
+                {servers.map((server) => {
                   const srvMetrics = metricsByServerId.get(server.id);
                   const cpuPct = srvMetrics ? Math.min(100, Math.max(0, srvMetrics.cpu_usage)) : 0;
                   const ramPct = srvMetrics ? calcPercent(srvMetrics.ram_used_bytes, srvMetrics.ram_total_bytes) : 0;
@@ -530,8 +530,8 @@ export function DashboardPage() {
         </div>
 
         {/* Right Column */}
-        <div className="space-y-5">
-          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#0d1424]">
+        <div className="flex min-h-0 flex-col gap-5">
+          <section className="shrink-0 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#0d1424]">
             <div className="flex items-center gap-2">
               <Zap className="h-4 w-4 text-blue-600 dark:text-blue-400" />
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
