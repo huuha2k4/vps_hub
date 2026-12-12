@@ -400,8 +400,8 @@ function ServerDetail({ id }: { id: string }) {
       </div>}
 
       {activeTab === 'overview' && (
-        <div className="grid min-w-0 items-start gap-3.5 min-[1380px]:grid-cols-[minmax(0,2.5fr)_minmax(260px,1fr)]">
-          <div className="min-w-0 space-y-3.5">
+        <div className="grid min-w-0 items-start gap-3.5 min-[1380px]:grid-cols-[minmax(0,2.5fr)_minmax(260px,1fr)] min-[1380px]:items-stretch">
+          <div className="flex min-w-0 flex-col gap-3.5">
             <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800/80 dark:bg-[#0d1424]">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="flex items-center gap-2 text-sm font-semibold sm:text-base"><BarChart3 className="size-5 text-blue-600 dark:text-blue-400" /> Tài nguyên hiện tại</h2>
@@ -437,7 +437,7 @@ function ServerDetail({ id }: { id: string }) {
               </p>}
             </section>
 
-            <div className="grid min-w-0 gap-3.5 min-[1050px]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+            <div className="grid min-w-0 flex-1 gap-3.5 min-[1050px]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
               <ServerSystemInfo server={server} snapshot={snapshots?.SYSTEM_INFO} metrics={metrics} version={agent?.version}
                 disabled={collectDisabled} onCollect={() => triggerAction('SYSTEM_INFO')} />
               <ServerNetwork
