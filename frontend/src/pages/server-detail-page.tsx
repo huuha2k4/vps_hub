@@ -440,7 +440,11 @@ function ServerDetail({ id }: { id: string }) {
             <div className="grid min-w-0 gap-3.5 min-[1050px]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
               <ServerSystemInfo server={server} snapshot={snapshots?.SYSTEM_INFO} metrics={metrics} version={agent?.version}
                 disabled={collectDisabled} onCollect={() => triggerAction('SYSTEM_INFO')} />
-              <ServerNetwork interfaces={snapshots?.SYSTEM_INFO?.result.interfaces} addresses={addresses} />
+              <ServerNetwork
+                interfaces={snapshots?.SYSTEM_INFO?.result.interfaces}
+                addresses={addresses}
+                info={snapshots?.SYSTEM_INFO?.result}
+              />
             </div>
           </div>
 
