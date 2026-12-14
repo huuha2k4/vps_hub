@@ -10,6 +10,7 @@ Dùng hai Vercel project cùng monorepo, lần lượt trỏ Project Root tới 
 - Cấu hình `NODE_ENV=production`, `DATABASE_URL` pooled, `JWT_ACCESS_SECRET`, Redis REST credentials và `FRONTEND_URL` và `CORS_ORIGINS` là URL HTTPS chính xác. Dùng namespace Redis riêng cho preview và production.
 - Dùng `DIRECT_URL` cho Prisma CLI trên máy quản trị. Đọc trạng thái đối chiếu Neon trong [DATABASE.md](DATABASE.md) trước khi liên kết runtime với production.
 - Preview dùng PostgreSQL branch riêng và Redis namespace riêng. Bật Swagger cho preview nếu cần và giới hạn truy cập theo thiết lập Vercel.
+- Đặt `CRON_SECRET` trong Backend để Vercel gọi `GET /api/internal/server-cleanup` với header `Authorization: Bearer <CRON_SECRET>`. Lịch trong `backend/vercel.json` chạy hằng ngày trong khung 03:00 UTC và tương thích Hobby. Một trình lập lịch vận hành có thể gọi cùng endpoint nếu cần nhịp dọn nhanh hơn hoặc có hàng chờ lớn. Các công việc đến hạn được đọc từ PostgreSQL trong mỗi lần gọi. Function đặt giới hạn 45 giây cho một lượt chạy, kể cả khởi động. Preview không có cron tự động và có thể dùng endpoint này với secret riêng để kiểm thử. [Vercel Cron Jobs](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs) · [Giới hạn lịch cron](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
 
 ## Frontend
 
@@ -18,3 +19,5 @@ Dùng hai Vercel project cùng monorepo, lần lượt trỏ Project Root tới 
 - Với reverse proxy cùng origin, thêm rewrite API trước SPA fallback. Duy trì cookie path `/api/auth`.
 
 Kiểm tra preview bằng `GET /api/health`, CORS preflight, cookie Secure/HttpOnly, refresh cùng browser và deep link frontend. Khi kiểm tra riêng Backend bằng `vercel build`, file `.vercel/output/config.json` phải trỏ rewrite về `/api/index` và `.vercel/output/functions/api/index.func/` phải chứa handler Node cùng Prisma Client đã sinh.
+
+Xem [checklist triển khai xóa vĩnh viễn VPS](PERMANENT_DELETE_RUNBOOK.md) để kiểm tra cron, retention audit, lifecycle R2 và hàng chờ sau deploy.

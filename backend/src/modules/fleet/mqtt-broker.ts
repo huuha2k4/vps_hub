@@ -21,7 +21,7 @@ export class MqttBroker implements WakeBroker {
 
   get enabled() { return this.env.agentTransport === 'mqtt'; }
 
-  private id(agentId: string, tokenHash: string) {
+  clientId(agentId: string, tokenHash: string) {
     if (this.env.mqttServerlessSingleOwner) {
       const identity = createHmac('sha256', tokenHash).update(this.topic(agentId)).digest('hex').slice(0, 32);
       return `vpshub-${identity}-${agentId}`;
@@ -40,10 +40,11 @@ export class MqttBroker implements WakeBroker {
     return topics.map(topic => ({ action: 'all', permission: 'deny', topic }));
   }
 
-  private async request(method: string, path: string, body?: unknown, allowed: number[] = []) {
+  private async request(method: string, path: string, body?: unknown, allowed: number[] = [], deadline?: AbortSignal) {
     try {
+      const timeout = AbortSignal.timeout(1800);
       const response = await fetch(`${this.env.mqttApiUrl}${path}`, {
-        method, redirect: 'error', signal: AbortSignal.timeout(1800),
+        method, redirect: 'error', signal: deadline ? AbortSignal.any([timeout, deadline]) : timeout,
         headers: { Authorization: 'Basic ' + Buffer.from(`${this.env.mqttApiKey}:${this.env.mqttApiSecret}`).toString('base64'),
           Accept: 'application/json', 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -56,8 +57,8 @@ export class MqttBroker implements WakeBroker {
     } catch { throw new BrokerUnavailable(); }
   }
 
-  private async send(method: string, path: string, body?: unknown, allowed?: number[]) {
-    const response = await this.request(method, path, body, allowed);
+  private async send(method: string, path: string, body?: unknown, allowed?: number[], deadline?: AbortSignal) {
+    const response = await this.request(method, path, body, allowed, deadline);
     await response.body?.cancel();
     return response.status;
   }
@@ -87,7 +88,7 @@ export class MqttBroker implements WakeBroker {
 
   async provision(agentId: string, tokenHash: string) {
     if (!this.enabled) throw apiError(404, 'MQTT_DISABLED', 'MQTT chưa được bật.');
-    const clientId = this.id(agentId, tokenHash);
+    const clientId = this.clientId(agentId, tokenHash);
     const topic = this.topic(agentId);
     const password = randomBytes(32).toString('base64url');
     const acl = this.aclPath;
@@ -124,37 +125,46 @@ export class MqttBroker implements WakeBroker {
     }
   }
 
-  private async disconnect(id: string) {
-    await this.send('DELETE', `/clients/${id}`, undefined, [404]);
+  private async disconnect(id: string, deadline?: AbortSignal) {
+    await this.send('DELETE', `/clients/${id}`, undefined, [404], deadline);
     if (!this.env.mqttServerlessSingleOwner) return;
-    const response = await this.request('GET', '/clients?' + new URLSearchParams({ username: id, limit: '100' }));
+    const response = await this.request('GET', '/clients?' + new URLSearchParams({ username: id, limit: '100' }), undefined, [], deadline);
     const { data, meta } = await response.json() as { data?: { username: string; clientid: string }[]; meta?: { hasnext?: boolean } };
     if (!Array.isArray(data) || data.length >= 100 || meta?.hasnext) throw new BrokerUnavailable();
     for (const client of data) {
       if (client.username === id && client.clientid !== id) {
-        await this.send('DELETE', '/clients/' + encodeURIComponent(client.clientid), undefined, [404]);
+        await this.send('DELETE', '/clients/' + encodeURIComponent(client.clientid), undefined, [404], deadline);
       }
     }
   }
 
   async revoke(agentId: string, tokenHash: string) {
     if (!this.enabled) return;
-    const id = this.id(agentId, tokenHash);
+    await this.revokeClient(this.clientId(agentId, tokenHash));
+  }
+
+  async revokeClient(id: string, deadline?: AbortSignal) {
+    if (!this.enabled || !/^vpshub-(?:[a-f0-9]{12}|[a-f0-9]{32})-[a-f0-9-]{36}$/.test(id)) return false;
+    this.clients = undefined;
     if (this.env.mqttServerlessSingleOwner) {
       try {
-        await this.send('PUT', `${this.aclPath}/${id}`, { username: id, rules: this.denyRules() }, [404]);
+        await this.send('PUT', `${this.aclPath}/${id}`, { username: id, rules: this.denyRules() }, [404], deadline);
       } catch { this.degraded('credential revocation'); }
     }
     try {
-      await this.send('DELETE', `/authentication/password_based%3Abuilt_in_database/users/${id}`, undefined, [404]);
-      await this.disconnect(id);
-      await this.send('DELETE', `${this.aclPath}/${id}`, undefined, [404]);
-    } catch { this.degraded('credential revocation'); }
+      await this.send('DELETE', `/authentication/password_based%3Abuilt_in_database/users/${id}`, undefined, [404], deadline);
+      await this.disconnect(id, deadline);
+      await this.send('DELETE', `${this.aclPath}/${id}`, undefined, [404], deadline);
+      return true;
+    } catch {
+      this.degraded('credential revocation');
+      return false;
+    }
   }
 
   async connected(agentId: string, tokenHash: string): Promise<'ONLINE' | 'OFFLINE' | 'UNKNOWN'> {
     try {
-      const id = this.id(agentId, tokenHash);
+      const id = this.clientId(agentId, tokenHash);
       const response = await this.request('GET', `/clients/${id}`, undefined, [404]);
       if (response.status === 404) {
         await response.body?.cancel();
@@ -178,7 +188,7 @@ export class MqttBroker implements WakeBroker {
     const snapshot = await this.clients.data;
     if (!snapshot) return observed;
     for (const agent of agents) {
-      const clientId = this.id(agent.id, agent.token_hash);
+      const clientId = this.clientId(agent.id, agent.token_hash);
       const client = snapshot.clients.get(clientId);
       if (client && (!this.env.mqttServerlessSingleOwner || client.username === clientId) && typeof client.connected === 'boolean') {
         observed.set(agent.id, { status: client.connected ? 'ONLINE' : 'OFFLINE', at: snapshot.at });

@@ -1,6 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createApplication } from '../src/bootstrap/application';
 
+// Leave time for the bounded cleanup batch, including a cold start.
+export const config = { maxDuration: 45 };
+
 let bootstrap: ReturnType<typeof createApplication> | undefined;
 
 export default async function handler(request: IncomingMessage, response: ServerResponse) {

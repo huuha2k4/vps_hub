@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -9,13 +10,16 @@ import {
   RefreshCw,
   Search,
   Server,
+  X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AddServerModal } from '../components/add-server-modal';
+import { DeleteServerDialog } from '../components/delete-server-dialog';
 import { EmptyState } from '../components/empty-state';
 import { EnrollmentModal } from '../components/enrollment-modal';
 import { ServerStatusBadge } from '../components/server-status-badge';
+import { ServerActionsMenu } from '../components/server-actions-menu';
 import { formatBytes, formatRelativeTime } from '../lib/format';
 import { getApiErrorMessage } from '../services/api';
 import { listServers, renewRegistrationToken } from '../services/servers';
@@ -25,6 +29,7 @@ const PAGE_SIZE = 20;
 
 export function ServersPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -33,10 +38,12 @@ export function ServersPage() {
     enrollment: EnrollmentInfo;
   } | null>(null);
   const [renewError, setRenewError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ServerItem | null>(null);
+  const deletedServer = typeof location.state?.deletedServer === 'string' ? location.state.deletedServer : null;
 
   const serversQuery = useQuery({
     queryKey: ['servers', page, PAGE_SIZE],
-    queryFn: () => listServers(page, PAGE_SIZE),
+    queryFn: ({ signal }) => listServers(page, PAGE_SIZE, signal),
     refetchOnWindowFocus: false,
   });
 
@@ -113,6 +120,15 @@ export function ServersPage() {
           <span>{renewError ?? getApiErrorMessage(serversQuery.error, 'Không thể tải danh sách máy chủ.')}</span>
         </div>
       )}
+
+      {deletedServer && <div role="status"
+        className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950 dark:text-emerald-300">
+        <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1 break-words">Đã xóa máy chủ {deletedServer}.</span>
+        <button type="button" aria-label="Đóng thông báo" onClick={() => navigate('/servers', { replace: true })}>
+          <X className="size-4" aria-hidden="true" />
+        </button>
+      </div>}
 
       {/* List Container */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#0d1424]">
@@ -214,6 +230,7 @@ export function ServersPage() {
                             <span>Chi tiết</span>
                             <ExternalLink className="h-3 w-3" />
                           </button>
+                          <ServerActionsMenu compact name={server.name} onDelete={() => setDeleteTarget(server)} />
                         </div>
                       </td>
                     </tr>
@@ -266,6 +283,7 @@ export function ServersPage() {
                         <span>Token</span>
                       </button>
                     )}
+                    <ServerActionsMenu compact name={server.name} onDelete={() => setDeleteTarget(server)} />
                   </div>
                 </div>
               ))}
@@ -304,6 +322,12 @@ export function ServersPage() {
       </div>
 
       <AddServerModal open={addModalOpen} onClose={() => setAddModalOpen(false)} />
+      {deleteTarget && <DeleteServerDialog server={deleteTarget} onClose={() => setDeleteTarget(null)}
+        onDeleted={() => {
+          setDeleteTarget(null);
+          setPage(1);
+          navigate('/servers', { replace: true, state: { deletedServer: deleteTarget.name } });
+        }} />}
 
       {enrollmentTarget && (
         <EnrollmentModal

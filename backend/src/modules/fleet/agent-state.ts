@@ -44,8 +44,8 @@ return 1
 `;
 
 const revoke = `
+redis.call('DEL', KEYS[1])
 redis.call('HSET', KEYS[1], 'revoked', '1')
-redis.call('HDEL', KEYS[1], 'auth', 'authUntil', 'seen', 'pending', 'activeUntil', 'nextDbAt')
 redis.call('EXPIRE', KEYS[1], ARGV[1])
 return 1
 `;
@@ -59,12 +59,12 @@ export class AgentState {
   private lastWarning = 0;
 
   constructor(@Inject(ENV) private readonly env: Env) {
-    if (env.agentTransport !== 'postgres' && env.redisUrl && env.redisToken) {
+    if (env.redisUrl && env.redisToken) {
       this.redis = new RedisRest(env.redisUrl, env.redisToken);
     }
   }
 
-  get enabled() { return Boolean(this.redis); }
+  get enabled() { return this.env.agentTransport !== 'postgres' && Boolean(this.redis); }
   get idleSeconds() { return this.env.agentIdleSeconds; }
   get presenceSeconds() { return this.env.agentIdleSeconds * 3 + 30; }
 
@@ -102,7 +102,7 @@ export class AgentState {
   }
 
   private async bestEffort(operation: string, execute: () => Promise<unknown>) {
-    if (!this.redis) return;
+    if (!this.enabled) return;
     try { await execute(); } catch { this.degraded(operation); }
   }
 
@@ -128,9 +128,19 @@ export class AgentState {
       () => this.eval(revoke, hash, [this.env.agentAuthCacheSeconds + this.presenceSeconds]))));
   }
 
+  async purge(hashes: string[], namespace: string, deadline: AbortSignal) {
+    if (!this.redis) throw new RedisUnavailable();
+    for (let start = 0; start < hashes.length; start += 100) {
+      // A short revocation marker fences commands already sent to Redis during a transport timeout.
+      const results = await this.redis.pipeline(hashes.slice(start, start + 100).map(hash =>
+        ['EVAL', revoke, 1, `vpshub:agent:${namespace}:${hash}`, 300]), deadline);
+      if (results.some(result => result !== 1)) throw new RedisUnavailable();
+    }
+  }
+
   async presence(hashes: string[]) {
     const result = new Map<string, { status: ConnectionStatus; seen: Date | null }>();
-    if (!this.redis || !hashes.length) return result;
+    if (!this.enabled || !this.redis || !hashes.length) return result;
     try {
       const values = await this.redis.pipeline(hashes.map((hash) => ['HMGET', this.key(hash), 'seen', 'revoked']));
       const now = Date.now();

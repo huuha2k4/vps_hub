@@ -17,6 +17,7 @@ const { checkMqtt } = require('./mqtt-fixture.cjs');
 const { checkCloudMqtt } = require('./mqtt-cloud-single-owner.cjs');
 const { checkPagination } = require('./pagination-fixture.cjs');
 const { fileManagerFixture } = require('./file-manager-fixture.cjs');
+const { testDeletedServerCleanup } = require('./deleted-server-cleanup-fixture.cjs');
 
 const origin = 'http://localhost:5175';
 const cloudKeys = ['REDIS_REST_URL', 'REDIS_REST_TOKEN', 'MQTT_BROKER_URL', 'MQTT_API_BASE_URL', 'MQTT_API_KEY', 'MQTT_API_SECRET'];
@@ -628,6 +629,84 @@ test('fleet ownership, one-use enrollment, lease isolation and revocation', asyn
   assert.equal(await db.auditLog.count({ where: { task_id: taskId, action: 'AGENT_TASK_FINISHED' } }), 1);
 });
 
+test('permanent deletion removes scoped data, retains audit, and invalidates tokens in every connection state', async () => {
+  const access = (await login('fleet-owner')).data.accessToken;
+  const outsider = (await login('fleet-outsider')).data.accessToken;
+  const request = (path, method = 'GET', body) => call(path, { method, body, access });
+  const agent = (path, credential, body) => call('/agent' + path, { method: 'POST', body, access: credential });
+  const enroll = registrationToken => agent('/register', undefined, { registrationToken, version: '0.1.0' });
+  const survivor = (await request('/servers', 'POST', { name: 'Surviving local test VPS' })).data;
+  const survivorAgent = (await enroll(survivor.enrollment.registrationToken)).data;
+
+  for (const state of ['ONLINE', 'OFFLINE', 'DISABLED', 'PENDING', 'UNKNOWN']) {
+    const created = (await request('/servers', 'POST', { name: `Delete fixture ${state}`,
+      ...(state === 'OFFLINE' ? { provider: 'AWS' } : {}) })).data;
+    const id = created.server.id;
+    const path = '/servers/' + id;
+    const endpoint = path + '/permanent';
+    const token = created.enrollment.registrationToken;
+    let credential;
+    let lease;
+    if (state !== 'PENDING') {
+      credential = (await enroll(token)).data.credential;
+      lease = (await agent('/tasks/poll', credential)).data.task;
+      await db.server_metrics.create({ data: { server_id: id, cpu_usage: 17 } });
+      if (state === 'OFFLINE') {
+        const lastSeen = new Date(Date.now() - 901_000);
+        await db.servers.update({ where: { id }, data: { status: 'OFFLINE', last_seen_at: lastSeen } });
+        await db.agents.updateMany({ where: { server_id: id }, data: { last_seen_at: lastSeen } });
+      } else if (state === 'UNKNOWN') {
+        await db.agents.updateMany({ where: { server_id: id }, data: { last_seen_at: null } });
+        await db.servers.update({ where: { id }, data: { last_seen_at: null } });
+      } else if (state === 'DISABLED') {
+        assert.equal((await request(path, 'DELETE')).status, 200);
+        assert.equal((await request(path)).data.status, 'DISABLED');
+        assert.equal((await request(path + '/tasks')).data.total, 1);
+      }
+    }
+    assert.equal((await request(path)).data.connectionStatus, state);
+    const historical = await db.auditLog.findMany({ where: { server_id: id }, select: { id: true } });
+    assert.equal((await call(endpoint, { method: 'DELETE' })).status, 401);
+    assert.equal((await call(endpoint, { method: 'DELETE', access: outsider })).status, 404);
+    const resultPath = lease && '/tasks/' + lease.id + '/result';
+    const result = lease && { status: 'FAILED', leaseToken: lease.leaseToken, errorCode: 'COLLECTION_FAILED' };
+    if (state === 'ONLINE') {
+      const [first, second, heartbeat, finish] = await Promise.all([
+        request(endpoint, 'DELETE'), request(endpoint, 'DELETE'),
+        agent('/heartbeat', credential, { version: '0.1.1' }), agent(resultPath, credential, result),
+      ]);
+      assert.deepEqual([first.status, second.status].sort(), [200, 404]);
+      assert.ok([200, 401].includes(heartbeat.status));
+      assert.ok([200, 401].includes(finish.status));
+    } else {
+      assert.equal((await request(endpoint, 'DELETE')).status, 200);
+    }
+    assert.equal((await request(endpoint, 'DELETE')).status, 404);
+    assert.equal((await request(path)).status, 404);
+    assert.equal((await enroll(token)).error.code, 'INVALID_REGISTRATION_TOKEN');
+    if (credential) {
+      for (const [route, body] of [['/heartbeat'], ['/tasks/poll'], [resultPath, result], ['/revoke']]) {
+        assert.equal((await agent(route, credential, body)).error.code, 'INVALID_AGENT_CREDENTIAL');
+      }
+    }
+    for (const table of [db.agents, db.agent_tasks, db.server_metrics, db.agent_registration_tokens]) {
+      assert.equal(await table.count({ where: { server_id: id } }), 0);
+    }
+    const logs = await db.auditLog.findMany({ where: { id: { in: historical.map(log => log.id) } } });
+    assert.equal(logs.length, historical.length);
+    assert.ok(logs.every(log => log.server_id === null && log.task_id === null));
+    assert.equal(await db.auditLog.count({ where: { resource_id: id, action: 'SERVER_DELETED' } }), 1);
+    const auditPath = '/audit-logs?serverId=' + id;
+    assert.ok((await request(auditPath)).data.total >= historical.length + 1);
+    assert.equal((await call(auditPath, { access: outsider })).data.total, 0);
+  }
+  assert.equal((await request('/servers/' + survivor.server.id)).status, 200);
+  const survivingTask = (await agent('/tasks/poll', survivorAgent.credential)).data.task;
+  assert.equal(survivingTask.action, 'SYSTEM_INFO');
+  assert.equal((await agent('/revoke', survivorAgent.credential)).status, 200);
+  assert.equal((await request('/servers/' + survivor.server.id + '/tasks/' + survivingTask.id)).data.status, 'CANCELLED');
+});
+
 test('Linux Agent completes enrollment and all five actions against Nest over HTTPS', {
   skip: process.env.VPSHUB_AGENT_E2E !== '1', timeout: 100_000,
 }, async () => {
@@ -800,6 +879,10 @@ test('monitoring expires queued work, exposes owner-only history, and gates refr
   assert.equal((await agentCall('/heartbeat', { version: '0.3.0', startup: true })).status, 401);
 });
 
+test('permanent-delete cleanup survives interrupted Vercel invocations and retries Redis and R2 independently', {
+  skip: process.env.VPSHUB_REDIS_E2E !== '1', timeout: 65_000,
+}, () => testDeletedServerCleanup({ call, db, identity, listen, password }));
+
 test('Redis transport reconciles cache loss and outage and measures idle command usage', {
   skip: process.env.VPSHUB_REDIS_E2E !== '1', timeout: 90_000,
 }, async () => {
@@ -901,7 +984,7 @@ test('Redis transport reconciles cache loss and outage and measures idle command
       const end = await stats();
       const total = count * 5;
       assert.equal(trips - before.trips, total);
-      assert.equal(queries - before.queries, 0);
+      assert.equal(queries - before.queries, total);
       for (const cmd of ['eval', 'hmget', 'hset']) assert.equal(end[cmd] - initial[cmd], total);
       console.log('Redis idle sample', { vps: count, polls: total, redisHttp: trips - before.trips,
         redisCommands: 3 * total, redisBodyBytes: bytes - before.bytes, postgresQueries: queries - before.queries,
@@ -912,7 +995,8 @@ test('Redis transport reconciles cache loss and outage and measures idle command
     const reconcileStart = { trips, bytes, queries };
     assert.equal((await poll(agent)).data.mode, 'IDLE');
     assert.equal(trips - reconcileStart.trips, 2);
-    assert.equal(queries - reconcileStart.queries, 2);
+    // Cache repopulation now shares the server row lock with permanent deletion.
+    assert.equal(queries - reconcileStart.queries, 6);
     console.log('Redis reconciliation sample', { redisHttp: trips - reconcileStart.trips,
       redisBodyBytes: bytes - reconcileStart.bytes, postgresQueries: queries - reconcileStart.queries });
     assert.equal((await ownerRequest(agent.path)).data.connectionStatus, 'ONLINE');
@@ -980,7 +1064,7 @@ test('Redis transport reconciles cache loss and outage and measures idle command
     assert.equal(denied.status, 503);
     assert.equal(denied.error.code, 'AGENT_TRANSPORT_DEGRADED');
     assert.equal(denied.headers.get('retry-after'), '360');
-    assert.equal(queries, beforeOutage);
+    assert.equal(queries, beforeOutage + 1);
 
     outage = false;
     await redis.flushDb();
@@ -994,7 +1078,7 @@ test('Redis transport reconciles cache loss and outage and measures idle command
     assert.equal(await state.remember(agent.hash, identityBeforeRevoke, Date.now(), true), false);
     assert.equal((await poll(agent)).status, 401);
 
-    // If a revoke signal itself is lost, a warm cache can answer presence but may never grant a lease.
+    // PostgreSQL still rejects the credential if a revoke signal is lost.
     const second = agents[1];
     const pending = await enqueue(second, 'LIST_PORTS');
     assert.equal(pending.status, 202);
@@ -1002,6 +1086,30 @@ test('Redis transport reconciles cache loss and outage and measures idle command
     assert.equal((await ownerRequest(second.path + '/agent/revoke', 'POST')).status, 200);
     outage = false;
     assert.equal((await poll(second)).status, 401);
+
+    const third = agents[2];
+    assert.equal((await poll(third)).status, 200);
+    assert.ok(await redis.hExists(third.key, 'auth'));
+    outage = true;
+    assert.equal((await ownerRequest(third.path + '/permanent', 'DELETE')).status, 200);
+    outage = false;
+    assert.ok(await redis.hExists(third.key, 'auth'));
+    assert.equal((await poll(third)).status, 401);
+    assert.equal((await agentRequest('/heartbeat', third.credential)).status, 401);
+
+    const fourth = agents[3];
+    assert.equal((await poll(fourth)).status, 200);
+    const serverId = fourth.path.split('/').at(-1);
+    const server = await dbRedis.servers.findUnique({ where: { id: serverId } });
+    const prefix = 'vpshub:file:' + namespace + ':' + server.user_id + ':';
+    const fileKey = prefix + serverId + ':upload-slots';
+    const otherKey = prefix + agents[4].path.split('/').at(-1) + ':upload-slots';
+    await redis.set(fileKey, 'fixture');
+    await redis.set(otherKey, 'fixture');
+    assert.equal((await ownerRequest('/servers/' + serverId.toUpperCase() + '/permanent', 'DELETE')).status, 200);
+    assert.equal(await redis.get(fileKey), null);
+    assert.equal(await redis.get(otherKey), 'fixture');
+    assert.equal(Boolean(await redis.hExists(fourth.key, 'auth')), false);
   } finally {
     for (const [key, value] of Object.entries(prior)) {
       if (value === undefined) delete process.env[key];

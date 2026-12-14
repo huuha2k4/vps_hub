@@ -57,6 +57,11 @@ export async function disableServer(id: string) {
   return data.data;
 }
 
+export async function deleteServer(id: string) {
+  const { data } = await api.delete<ApiSuccess<ResultOk>>(`/servers/${id}/permanent`);
+  return data.data;
+}
+
 export async function renewRegistrationToken(id: string) {
   const { data } = await api.post<ApiSuccess<EnrollmentInfo>>(`/servers/${id}/registration-token`);
   return data.data;

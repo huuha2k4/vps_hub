@@ -66,7 +66,7 @@ export const auditActions: Record<string, string> = {
   REGISTER: 'Đăng ký tài khoản', ADMIN_BOOTSTRAP: 'Khởi tạo quản trị viên', LOGIN_SUCCESS: 'Đăng nhập',
   LOGIN_FAILED: 'Đăng nhập thất bại', LOGOUT: 'Đăng xuất', LOGOUT_ALL: 'Đăng xuất mọi thiết bị',
   SESSION_REVOKED: 'Thu hồi phiên đăng nhập', PROFILE_UPDATED: 'Cập nhật hồ sơ', PASSWORD_CHANGED: 'Đổi mật khẩu',
-  SERVER_CREATED: 'Thêm VPS', SERVER_UPDATED: 'Cập nhật VPS', SERVER_DISABLED: 'Vô hiệu hóa VPS',
+  SERVER_CREATED: 'Thêm VPS', SERVER_UPDATED: 'Cập nhật VPS', SERVER_DISABLED: 'Vô hiệu hóa VPS', SERVER_DELETED: 'Xóa máy chủ',
   AGENT_REGISTRATION_TOKEN_CREATED: 'Cấp mã đăng ký Agent', AGENT_REGISTERED: 'Đăng ký Agent',
   AGENT_REVOKED: 'Thu hồi Agent', AGENT_TASK_QUEUED: 'Xếp hàng tác vụ', AGENT_TASK_FINISHED: 'Hoàn tất tác vụ',
   FILE_ROOTS: taskLabels.FILE_ROOTS, FILE_LIST: taskLabels.FILE_LIST, FILE_STAT: taskLabels.FILE_STAT,

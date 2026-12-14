@@ -38,8 +38,16 @@ export class AuditController {
     const to = query.to ? new Date(query.to) : undefined;
     if (from && to && from > to) throw apiError(400, 'INVALID_AUDIT_RANGE', 'Khoảng thời gian không hợp lệ.');
     const where: Prisma.AuditLogWhereInput = {
-      OR: [{ server_id: null, userId: user.id }, { servers: { is: { user_id: user.id } } }],
-      server_id: query.serverId, action: query.action, status: query.status, createdAt: { gte: from, lte: to },
+      OR: [
+        { server_id: null, userId: user.id },
+        { servers: { is: { user_id: user.id } } },
+        { server_id: null, details: { path: ['deletedServerOwnerId'], equals: user.id } },
+      ],
+      AND: query.serverId ? { OR: [
+        { server_id: query.serverId },
+        { server_id: null, details: { path: ['deletedServerId'], equals: query.serverId.toLowerCase() } },
+      ] } : undefined,
+      action: query.action, status: query.status, createdAt: { gte: from, lte: to },
     };
     const [rows, total] = await this.db.$transaction([
       this.db.auditLog.findMany({ where, skip: (query.page - 1) * query.limit, take: query.limit,

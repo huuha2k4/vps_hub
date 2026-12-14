@@ -21,6 +21,9 @@
     }
   ],
   "regions": ["sin1"],
+  "crons": [
+    { "path": "/api/internal/server-cleanup", "schedule": "0 3 * * *" }
+  ],
   "routes": [
     { "handle": "filesystem" },
     { "src": "^/api/([^/]+(?:/[^/]+)*)/?$", "dest": "/api/index?__hacore_path=$1", "check": true }

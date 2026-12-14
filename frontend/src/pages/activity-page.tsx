@@ -82,7 +82,8 @@ function ActivityFeed({ serverId }: { serverId: string }) {
           <div className="min-w-0"><p className="break-words text-sm font-semibold">{auditActionLabel(row.action)}</p>
             <p className="mt-0.5 text-slate-500 dark:text-slate-400">{actorLabel[row.actorType]}{row.resourceType && resourceLabels[row.resourceType] ? ` · ${resourceLabels[row.resourceType]}` : ''}</p>
           </div>
-          {row.serverId ? <Link className="break-words text-blue-600 hover:underline dark:text-blue-400" to={`/servers/${row.serverId}`}>{row.serverName ?? 'VPS liên quan'}</Link> : <span>Hoạt động tài khoản</span>}
+          {row.serverId ? <Link className="break-words text-blue-600 hover:underline dark:text-blue-400" to={`/servers/${row.serverId}`}>{row.serverName ?? 'VPS liên quan'}</Link>
+            : <span>{row.resourceType === 'SERVER' || row.resourceType === 'TASK' ? 'Máy chủ đã xóa' : 'Hoạt động tài khoản'}</span>}
           <time dateTime={row.createdAt} className="text-slate-500 dark:text-slate-400">{formatDateTime(row.createdAt)}</time>
           <span className={`w-fit rounded-full px-2 py-0.5 font-medium ${row.status === 'SUCCESS' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'}`}>{auditStatusLabel[row.status]}</span>
         </li>)}

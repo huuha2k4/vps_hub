@@ -12,7 +12,7 @@ Phiên MQTT dùng clean session và kiểm tra tuổi wake ngay ở Agent. QoS 1
 
 Phase 2 dùng PostgreSQL ở mọi poll. Poll rảnh xác thực bằng cách đọc Agent/Server rồi tìm task mở. Nếu đến kỳ heartbeat, transaction còn khóa Server, đọc lại Server và Agent, rồi cập nhật `agents.last_seen_at` và `servers.last_seen_at`. Cả xác thực và heartbeat đều có thể đánh thức Neon.
 
-Phase 2.1 tận dụng Redis REST đã có cho rate limit. Poll rảnh có cache còn hiệu lực thực hiện một lệnh Lua qua HTTP. Lua đọc cache và cập nhật presence trong cùng thao tác nguyên tử. Chỉ lần đối chiếu tới hạn, cache miss, phiên bản đổi hoặc có tín hiệu mới đi qua PostgreSQL. Tác vụ và result không rời PostgreSQL. [Benchmark và tính quota](TRANSPORT_BENCHMARK.md)
+Poll và heartbeat kiểm tra credential qua PostgreSQL trong mỗi request. Poll rảnh có cache còn hiệu lực thực hiện thêm một lệnh Lua qua Redis REST để cập nhật presence. Backend chỉ đọc hàng đợi khi đến kỳ đối chiếu, cache miss, phiên bản đổi hoặc có tín hiệu mới. Tác vụ và kết quả được lưu trong PostgreSQL.
 
 | Phương án | Đặc điểm |
 | --- | --- |
@@ -36,3 +36,15 @@ Khi Redis không khả dụng ở chế độ Redis, poll/heartbeat trả 503 v�
 - Presence mặc định hiệu lực 750 giây. Nếu quá thời gian này và Redis còn snapshot, API hiển thị OFFLINE. Nếu thiếu snapshot hoặc Redis lỗi, API bổ sung UNKNOWN. Status cũ giữ enum tương thích. Nhánh PostgreSQL giữ heartbeat cũ.
 
 Agent thu thập SYSTEM_INFO khi nhận task ban đầu sau đăng ký và chỉ thu metrics khi nhận GET_METRICS. PostgreSQL lưu snapshot metrics cuối và timestamp. Mở Dashboard chỉ đọc snapshot. Frontend có thể yêu cầu refresh qua API khi dữ liệu ở màn hình chi tiết đã cũ. [Bàn giao frontend](FRONTEND_HANDOFF_PHASE2.md)
+
+## Xóa vĩnh viễn máy chủ
+
+`DELETE /api/servers/:id/permanent` khóa máy chủ và kiểm tra chủ sở hữu trước khi xóa bản ghi Agent, token đăng ký, metrics và tác vụ trong cùng transaction. Xóa lặp lại trả 404. Lịch sử audit vẫn truy vấn được theo ID máy chủ cũ. API `DELETE /api/servers/:id` tiếp tục dùng để vô hiệu hóa.
+
+Transaction xóa ghi công việc dọn Redis, MQTT và R2 vào JSON của sự kiện `SERVER_DELETED`. Mỗi dịch vụ có lịch thử lại riêng với backoff từ 15 giây đến 15 phút. Khóa advisory trong PostgreSQL giới hạn một máy chủ đang được dọn mỗi schema. Khi tiến trình bị dừng, khóa được giải phóng và công việc chưa xác nhận vẫn còn trong database. Các yêu cầu cũ còn `mqttPending` tiếp tục được đọc. Luồng này dùng schema hiện tại. Những yêu cầu dọn Redis hoặc R2 đã mất trước khi áp dụng bản sửa cần được đối chiếu riêng.
+
+Backend VPS/Docker xử lý công việc đến hạn khi khởi động và mỗi 30 giây. Vercel dùng endpoint cron bảo vệ bằng `CRON_SECRET`. [Cấu hình Vercel](DEPLOY_VERCEL.md)
+
+Khi dựng lại cache Agent, phát tín hiệu Redis hoặc ghi cache kết quả tệp, Backend giữ khóa dòng máy chủ dùng chung với thao tác xóa. Poll và heartbeat có cache hợp lệ vẫn xác thực qua PostgreSQL và dùng đường đọc cache hiện có. Redis xóa cache theo máy chủ và để lại marker thu hồi 5 phút cho các lệnh đã gửi tới Redis trước khi kết nối bị timeout.
+
+R2 hủy multipart, xóa theo từng trang trong prefix VPS và kiểm tra prefix trống. Công việc còn chờ lượt quét xác minh sau 36 phút để xử lý PUT đã được cấp URL trước khi xóa. Backend giữ khóa máy chủ khi cấp URL ghi hoặc hoàn tất multipart. Lượt quét cuối chừa thời gian cho URL ghi tối đa 20 phút và thời gian truyền. Một PUT đã bắt đầu có thể kéo dài hơn khoảng chờ này. Bucket lifecycle tiếp tục là lớp dự phòng cho trường hợp đó.

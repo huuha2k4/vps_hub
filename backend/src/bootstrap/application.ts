@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { isIP } from 'node:net';
+import { timingSafeEqual } from 'node:crypto';
 import express, { type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
@@ -13,6 +14,7 @@ import type { AuthRequest } from '../common/decorators/auth';
 import { ApiErrorFilter } from '../common/filters/api-error';
 import { EnvelopeInterceptor } from '../common/interceptors/envelope';
 import { REFRESH_COOKIE } from '../modules/auth/refresh-cookie';
+import { FleetService } from '../modules/fleet/fleet.service';
 
 export async function createApplication(runtime: 'standalone' | 'vercel') {
   const server = express();
@@ -20,6 +22,7 @@ export async function createApplication(runtime: 'standalone' | 'vercel') {
     bodyParser: false, abortOnError: false, logger: ['warn', 'error'],
   });
   const env = app.get<Env>(ENV);
+  const fleet = app.get(FleetService);
   if (env.mqttServerlessFallback) {
     Logger.warn(`MQTT Serverless policy cannot guarantee per-Agent topic isolation. Using ${env.agentTransport} polling.`, 'AgentTransport');
   }
@@ -45,6 +48,19 @@ export async function createApplication(runtime: 'standalone' | 'vercel') {
     response.setHeader('Cache-Control', 'no-store');
     next();
   });
+  const cronSecret = process.env.CRON_SECRET;
+  server.get('/api/internal/server-cleanup', async (request, response) => {
+    if (!cronSecret) return response.sendStatus(404);
+    const expected = Buffer.from(`Bearer ${cronSecret}`);
+    const actual = Buffer.from(request.get('Authorization') ?? '');
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return response.sendStatus(401);
+    try {
+      return response.json({ processed: await fleet.runDeletedServerCleanup() });
+    } catch {
+      Logger.warn('Deleted server cleanup could not run', 'FleetService');
+      return response.sendStatus(503);
+    }
+  });
   const normalJson = express.json({ limit: '16kb' });
   const fileRequestJson = express.json({ limit: '512kb', inflate: false });
   const fileJson = express.json({ limit: '2mb', inflate: false });
@@ -68,5 +84,6 @@ export async function createApplication(runtime: 'standalone' | 'vercel') {
     });
   }
   await app.init();
+  if (runtime === 'standalone') fleet.startDeletedServerCleanup();
   return { app, env, server };
 }

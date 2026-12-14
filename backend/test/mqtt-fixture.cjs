@@ -158,10 +158,47 @@ async function checkMqtt({ createApplication, call, listen, db, password }) {
       return task?.status === 'SUCCESS' && task;
     });
     const fleet = app.get(FleetService);
+    const adapter = app.get(MqttBroker);
+    const deleting = await create('Permanent MQTT deletion');
+    const deletingPath = '/servers/' + deleting.server.id;
+    const deletionAgent = (await asAgent('/register', undefined,
+      { registrationToken: registrationToken(deleting), version: '0.2.0' })).data;
+    const deletionCredentials = (await asAgent('/mqtt-credentials', deletionAgent.credential, {})).data;
+    const deletionOptions = { ...options, clientId: deletionCredentials.clientId,
+      username: deletionCredentials.username, password: deletionCredentials.password };
+    const deletionProbe = await connectAsync(mqttUrl, deletionOptions);
+    deletionProbe.on('error', () => {});
+    try {
+      assert.equal((await deletionProbe.subscribeAsync(deletionCredentials.topic, { qos: 1 }))[0].qos, 1);
+      const requestBroker = adapter.request;
+      adapter.request = async () => { throw new Error('Broker management API unavailable'); };
+      try {
+        assert.equal((await asOwner(deletingPath + '/permanent', 'DELETE')).status, 200);
+        assert.equal((await asAgent('/mqtt-credentials', deletionAgent.credential, {})).status, 401);
+        assert.equal((await asAgent('/tasks/poll', deletionAgent.credential, { mode: 'claim' })).status, 401);
+        const audit = await db().auditLog.findFirst({ where: { resource_id: deleting.server.id, action: 'SERVER_DELETED' } });
+        assert.equal(audit.details.cleanup.mqtt.attempts, 1);
+        assert.equal(audit.details.cleanup.redis, undefined);
+        assert.ok(audit.details.cleanupNextAt > Date.now());
+      } finally {
+        adapter.request = requestBroker;
+      }
+      const closed = once(deletionProbe, 'close');
+      const auditLog = await db().auditLog.findFirst({ where: { resource_id: deleting.server.id, action: 'SERVER_DELETED' } });
+      const details = auditLog.details;
+      details.cleanup.mqtt.dueAt = details.cleanupNextAt = 0;
+      await db().auditLog.update({ where: { id: auditLog.id }, data: { details } });
+      await fleet.runDeletedServerCleanup();
+      await Promise.race([closed, wait(4000).then(() => { throw new Error('Deleted MQTT session stayed connected'); })]);
+      await assert.rejects(connectAsync(mqttUrl, deletionOptions));
+      const audit = await db().auditLog.findFirst({ where: { resource_id: deleting.server.id, action: 'SERVER_DELETED' } });
+      assert.equal(audit.details.cleanup, undefined);
+    } finally {
+      await deletionProbe.endAsync(true);
+    }
     const claim = fleet.mqttClaim.bind(fleet);
     let claims = 0;
     fleet.mqttClaim = (...args) => { claims++; return claim(...args); };
-    const adapter = app.get(MqttBroker);
     const publish = adapter.publish.bind(adapter);
     let committed = 0;
     let suppressWake = false;

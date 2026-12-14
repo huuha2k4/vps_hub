@@ -142,6 +142,11 @@ export class ServersController {
     return this.fleet.remove(user.id, id);
   }
 
+  @Delete(':id/permanent')
+  removePermanently(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return this.fleet.removePermanently(user.id, id);
+  }
+
   @Post(':id/registration-token')
   registration(@CurrentUser() user: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return this.fleet.renew(user.id, id);

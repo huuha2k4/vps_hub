@@ -1,14 +1,19 @@
 import {
   AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand,
-  DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListPartsCommand,
+  DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand,
+  ListMultipartUploadsCommand, ListObjectsV2Command, ListPartsCommand,
   PutObjectCommand, S3Client, UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { createHash } from 'node:crypto';
 
 type R2Configuration = { endpoint: string; bucket: string; accessKeyId: string; secretAccessKey: string };
 type Part = { PartNumber: number; ETag: string };
 const objectPattern = /^vpshub-(?:transfers|probe)\/[a-f\d-]{36}\/[a-f\d-]{36}$/i;
 const urlLifetime = 300;
+const exportUrlLifetime = 1200;
+// Allow an upload started before URL expiry to run for the transfer task's full time budget.
+export const finalStagingSweepDelayMs = (exportUrlLifetime + 900 + 60) * 1000;
 
 export function readR2Configuration(env = process.env): R2Configuration | undefined {
   const endpoint = env.FILE_TRANSFER_R2_ENDPOINT?.trim();
@@ -34,6 +39,10 @@ export class R2Storage {
     });
   }
 
+  get cleanupTarget() {
+    return createHash('sha256').update(`${this.config.endpoint.replace(/\/$/, '')}/${this.config.bucket}`).digest('hex');
+  }
+
   private object(key: string) {
     if (!objectPattern.test(key)) throw new Error('Invalid temporary object key');
     return { Bucket: this.config.bucket, Key: key };
@@ -48,7 +57,7 @@ export class R2Storage {
 
   exportURL(key: string) {
     return getSignedUrl(this.client, new PutObjectCommand({ ...this.object(key), IfNoneMatch: '*' }), {
-      expiresIn: 1200, signableHeaders: new Set(['if-none-match']),
+      expiresIn: exportUrlLifetime, signableHeaders: new Set(['if-none-match']),
     });
   }
 
@@ -98,10 +107,54 @@ export class R2Storage {
     }), { abortSignal: AbortSignal.timeout(10_000) });
   }
 
-  abort(key: string, uploadId: string) {
+  abort(key: string, uploadId: string, abortSignal = AbortSignal.timeout(10_000)) {
     return this.client.send(new AbortMultipartUploadCommand({ ...this.object(key), UploadId: uploadId }), {
-      abortSignal: AbortSignal.timeout(10_000),
+      abortSignal,
     });
+  }
+
+  async purgeServer(serverId: string) {
+    const prefix = `vpshub-transfers/${serverId}/`;
+    const scope = { Bucket: this.config.bucket, Prefix: prefix };
+    const abortSignal = AbortSignal.timeout(5_000);
+    const inScope = (key?: string): key is string => Boolean(key?.startsWith(prefix) && objectPattern.test(key));
+    let keyMarker: string | undefined;
+    let uploadIdMarker: string | undefined;
+    do {
+      const page = await this.client.send(new ListMultipartUploadsCommand({
+        ...scope, MaxUploads: 25, KeyMarker: keyMarker, UploadIdMarker: uploadIdMarker,
+      }), { abortSignal });
+      await Promise.all((page.Uploads ?? []).map(async ({ Key, UploadId }) => {
+        if (!inScope(Key) || !UploadId) return;
+        await this.abort(Key, UploadId, abortSignal).catch(error => {
+          if (error.$metadata?.httpStatusCode !== 404) throw error;
+        });
+      }));
+      keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
+      uploadIdMarker = page.IsTruncated ? page.NextUploadIdMarker : undefined;
+      if (page.IsTruncated && !keyMarker) throw new Error('Missing R2 multipart continuation');
+    } while (keyMarker);
+
+    let continuation: string | undefined;
+    do {
+      const page = await this.client.send(new ListObjectsV2Command({ ...scope, ContinuationToken: continuation }), { abortSignal });
+      const objects = (page.Contents ?? []).flatMap(({ Key }) => inScope(Key) ? [{ Key }] : []);
+      if (objects.length) {
+        const deleted = await this.client.send(new DeleteObjectsCommand({
+          Bucket: scope.Bucket, Delete: { Objects: objects, Quiet: true },
+        }), { abortSignal });
+        if (deleted.Errors?.length) throw new Error('Incomplete R2 object cleanup');
+      }
+      continuation = page.NextContinuationToken;
+      if (page.IsTruncated && !continuation) throw new Error('Missing R2 object continuation');
+    } while (continuation);
+
+    const [remainingUploads, remainingObjects] = await Promise.all([
+      this.client.send(new ListMultipartUploadsCommand({ ...scope, MaxUploads: 1 }), { abortSignal }),
+      this.client.send(new ListObjectsV2Command({ ...scope, MaxKeys: 1 }), { abortSignal }),
+    ]);
+    if (remainingUploads.IsTruncated || remainingUploads.Uploads?.length ||
+        remainingObjects.IsTruncated || remainingObjects.Contents?.length) throw new Error('R2 staging is not empty');
   }
 
   close() {

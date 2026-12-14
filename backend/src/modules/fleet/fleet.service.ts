@@ -1,6 +1,6 @@
 import { checkedDockerInput, checkedDockerProgress, dockerAction, type DockerRequestDto } from './docker-contracts';
-import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { Inject, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ENV, type Env } from '../../config/env';
 import { Database } from '../../database/database.module';
@@ -15,9 +15,20 @@ import { AgentRelease } from './agent-release';
 import { compareVersions } from '../../common/utils/agent-version';
 import { FileCache } from './file-cache';
 import { archiveAction, cancellableTask, supportsDocker, checkedDownload, checkedFileInput, checkedFileResult, checkedTransferPath, fileAction, fileActions, fileActionsFor, supportsFiles, supportsAdvancedFiles, supportsArchives, transferAction, writeFileActions as writeActions, type BeginDownloadDto, type BeginUploadDto, type FileRequestDto, type FileResultDto } from './file-contracts';
-import { readR2Configuration, R2Storage } from './r2-storage';
+import { finalStagingSweepDelayMs, readR2Configuration, R2Storage } from './r2-storage';
 
 type Tx = Prisma.TransactionClient;
+type CleanupStep = { dueAt: number; attempts: number };
+type CleanupWork = {
+  redis?: CleanupStep & { target: string; namespace: string; hashes: string[] };
+  mqtt?: CleanupStep & { target?: string; clients: string[] };
+  r2?: CleanupStep & { target: string; verifyAfter: number };
+};
+type DeletedServerDetails = {
+  deletedServerId: string; deletedServerOwnerId: string;
+  cleanup?: CleanupWork; cleanupNextAt?: number;
+  mqttPending?: boolean; mqttClients?: string[];
+};
 const agentFields = { id: true, server_id: true, version: true, status: true,
   poll_interval: true, last_seen_at: true, installed_at: true, revoked_at: true } as const;
 const permissionsAction = 'AGENT_PERMISSIONS_REPORTED';
@@ -76,8 +87,11 @@ function pageResult<T>(items: T[], query: PageDto, total: number) {
 
 @Injectable()
 export class FleetService implements OnModuleDestroy {
+  private readonly logger = new Logger(FleetService.name);
+  private cleanupTimer?: NodeJS.Timeout;
   private readonly serversTable: Prisma.Sql;
   private readonly tasksTable: Prisma.Sql;
+  private readonly auditTable: Prisma.Sql;
   private readonly r2?: R2Storage;
   private readonly transferMax = boundedSetting('FILE_TRANSFER_MAX_MIB', 1024, 1, 1024) * 1024 ** 2;
   private readonly transferSeconds = boundedSetting('FILE_TRANSFER_SESSION_SECONDS', 2700, 300, 7200);
@@ -87,11 +101,22 @@ export class FleetService implements OnModuleDestroy {
     private readonly mqtt: MqttBroker, private readonly release: AgentRelease, private readonly files: FileCache) {
     this.serversTable = Prisma.raw(`"${env.databaseSchema}"."servers"`);
     this.tasksTable = Prisma.raw(`"${env.databaseSchema}"."agent_tasks"`);
+    this.auditTable = Prisma.raw(`"${env.databaseSchema}"."audit_logs"`);
     const config = readR2Configuration();
     if (config) this.r2 = new R2Storage(config);
   }
 
-  onModuleDestroy() { this.r2?.close(); }
+  startDeletedServerCleanup() {
+    if (this.cleanupTimer || !this.files.cleanupTarget && !this.mqtt.enabled && !this.r2) return;
+    const run = () => void this.runDeletedServerCleanup().catch(() => this.logger.warn('Deleted server cleanup could not run'));
+    this.cleanupTimer = setInterval(run, 30_000).unref();
+    run();
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.cleanupTimer);
+    this.r2?.close();
+  }
 
   private connection(server: Pick<servers, 'status' | 'last_seen_at' | 'updated_at'>, agent?: PresenceAgent, presence?: Presence,
     broker?: 'ONLINE' | 'OFFLINE' | 'UNKNOWN', brokerAt?: Date) {
@@ -159,12 +184,30 @@ export class FleetService implements OnModuleDestroy {
     return server;
   }
 
-  private async lock(tx: Tx, id: string, owner?: string) {
+  private async lockServerRow(tx: Tx, id: string, owner?: string) {
     const filter = owner ? Prisma.sql`AND user_id = ${owner}::uuid` : Prisma.empty;
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM ${this.serversTable} WHERE id = ${id}::uuid ${filter} FOR UPDATE`;
-    if (!rows.length) throw (owner ? missing() : inactiveAgent());
+    return rows.length > 0;
+  }
+
+  private async lock(tx: Tx, id: string, owner?: string, notFound = owner ? missing : inactiveAgent) {
+    if (!await this.lockServerRow(tx, id, owner)) throw notFound();
     return tx.servers.findUniqueOrThrow({ where: { id } });
+  }
+
+  async signalAgent(serverId: string, hash: string) {
+    if (!this.state.enabled) return;
+    await this.db.$transaction(async tx => {
+      if (await this.lockServerRow(tx, serverId)) await this.state.signal(hash);
+    }).catch(() => this.state.degraded('signal'));
+  }
+
+  async rememberAgent(hash: string, identity: AgentIdentity, verifiedAt: number, poll: boolean) {
+    return this.db.$transaction(async tx => {
+      await this.current(tx, identity, hash);
+      return this.state.remember(hash, identity, verifiedAt, poll);
+    });
   }
 
   private async audit(tx: Tx, server: servers, action: string, actor: 'USER' | 'AGENT',
@@ -267,6 +310,129 @@ export class FleetService implements OnModuleDestroy {
     return { ok: true };
   }
 
+  async removePermanently(userId: string, id: string) {
+    const auditId = await this.db.$transaction(async (tx) => {
+      const server = await this.lock(tx, id, userId);
+      const { id: serverId, user_id: ownerId } = server;
+      const agents = await tx.agents.findMany({ where: { server_id: serverId }, select: { id: true, token_hash: true } });
+      const mqttClients = this.mqtt.enabled ? agents.map(agent => this.mqtt.clientId(agent.id, agent.token_hash)) : [];
+      // Preserve the server and task association before the foreign keys are detached.
+      await tx.$executeRaw`
+        UPDATE ${this.auditTable}
+        SET details = details || jsonb_build_object('deletedServerId', server_id, 'deletedServerOwnerId', ${ownerId}::uuid,
+                                                    'deletedTaskId', task_id)
+        WHERE server_id = ${serverId}::uuid`;
+      await tx.agent_tasks.deleteMany({ where: { server_id: serverId } });
+      await tx.agents.deleteMany({ where: { server_id: serverId } });
+      // The database cascades metrics and enrollment tokens, and detaches the audit foreign keys.
+      await tx.servers.delete({ where: { id: serverId } });
+      const step = { attempts: 0, dueAt: Date.now() };
+      const redisTarget = this.files.cleanupTarget;
+      const cleanup: CleanupWork = {
+        ...(redisTarget && { redis: { ...step, target: redisTarget, namespace: this.env.namespace,
+          hashes: agents.map(agent => agent.token_hash) } }),
+        ...(mqttClients.length && { mqtt: { ...step, target: this.mqttCleanupTarget(), clients: mqttClients } }),
+        ...(this.r2 && { r2: { ...step, target: this.r2.cleanupTarget, verifyAfter: step.dueAt + finalStagingSweepDelayMs } }),
+      };
+      const pending = Object.keys(cleanup).length > 0;
+      const log = await tx.auditLog.create({ data: {
+        userId: ownerId, action: 'SERVER_DELETED', resource_type: 'SERVER', resource_id: serverId,
+        details: { deletedServerId: serverId, deletedServerOwnerId: ownerId,
+          ...(pending && { cleanup, cleanupNextAt: step.dueAt }) },
+      }, select: { id: true } });
+      return pending ? log.id : null;
+    }, { timeout: 20_000 });
+
+    if (auditId) await this.processDeletedServerCleanup(auditId)
+      .catch(() => this.logger.warn('Deleted server cleanup deferred'));
+    return { ok: true };
+  }
+
+  private mqttCleanupTarget() {
+    return createHash('sha256').update(JSON.stringify([this.env.mqttApiUrl, this.env.mqttServerlessSingleOwner])).digest('hex');
+  }
+
+  async runDeletedServerCleanup() {
+    const deadline = Date.now() + 18_000;
+    let processed = 0;
+    while (processed < 10 && Date.now() < deadline && await this.processDeletedServerCleanup()) {
+      processed++;
+    }
+    return processed;
+  }
+
+  private processDeletedServerCleanup(auditId?: string) {
+    return this.db.$transaction(async tx => {
+      // One server per database schema at a time. A process or connection loss releases the lock.
+      const [{ acquired }] = await tx.$queryRaw<{ acquired: boolean }[]>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended(${'vpshub:server-cleanup:' + this.env.databaseSchema}::text, 0)) AS acquired`;
+      if (!acquired) return false;
+      const now = Date.now();
+      const filter = auditId ? Prisma.sql`AND id = ${auditId}::uuid` : Prisma.empty;
+      const [row] = await tx.$queryRaw<{ id: string; resource_id: string; details: DeletedServerDetails }[]>`
+        SELECT id, resource_id, details FROM ${this.auditTable}
+        WHERE action = 'SERVER_DELETED' ${filter}
+          AND ((details->>'cleanupNextAt')::bigint <= ${now}::bigint OR details->'mqttPending' = 'true'::jsonb)
+        ORDER BY COALESCE((details->>'cleanupNextAt')::bigint, 0), created_at, id
+        LIMIT 1 FOR UPDATE`;
+      if (!row) return false;
+      const { id, resource_id: serverId, details } = row;
+      const work = details.cleanup ?? {};
+      if (details.mqttPending && details.mqttClients?.length) {
+        work.mqtt ??= { attempts: 0, dueAt: now, clients: details.mqttClients };
+      }
+      const deadline = AbortSignal.timeout(7_000);
+      const attempt = async <T extends CleanupStep>(step: T | undefined, operation: (step: T) => Promise<number | void>) => {
+        if (!step || step.dueAt > now) return step;
+        try {
+          const next = await operation(step);
+          return next === undefined ? undefined : { ...step, attempts: 0, dueAt: next };
+        } catch {
+          const attempts = Math.min(step.attempts + 1, 16);
+          return { ...step, attempts, dueAt: Date.now() + Math.min(900, 15 * 2 ** (attempts - 1)) * 1000 };
+        }
+      };
+      const [redis, mqtt, r2] = await Promise.all([
+        attempt(work.redis, async step => {
+          if (this.files.cleanupTarget !== step.target) throw new Error('Redis cleanup target unavailable');
+          const results = await Promise.allSettled([
+            this.state.purge(step.hashes, step.namespace, deadline),
+            this.files.purgeServer(details.deletedServerOwnerId, serverId, step.namespace, deadline),
+          ]);
+          if (results.some(result => result.status === 'rejected')) throw new Error('Redis cleanup incomplete');
+        }),
+        attempt(work.mqtt, async step => {
+          if (!this.mqtt.enabled || step.target && step.target !== this.mqttCleanupTarget()) throw new Error('MQTT cleanup target unavailable');
+          const remaining: string[] = [];
+          for (let start = 0; start < step.clients.length; start += 4) {
+            if (deadline.aborted) {
+              remaining.push(...step.clients.slice(start));
+              break;
+            }
+            const clients = step.clients.slice(start, start + 4);
+            const results = await Promise.all(clients.map(client => this.mqtt.revokeClient(client, deadline)));
+            remaining.push(...clients.filter((_, index) => !results[index]));
+          }
+          step.clients = remaining;
+          if (remaining.length) throw new Error('MQTT cleanup incomplete');
+        }),
+        attempt(work.r2, async step => {
+          if (this.r2?.cleanupTarget !== step.target) throw new Error('R2 cleanup target unavailable');
+          await this.r2.purgeServer(serverId);
+          // A sweep started before this point cannot confirm that all previously signed writes have expired.
+          if (now < step.verifyAfter) return step.verifyAfter;
+        }),
+      ]);
+      const cleanup: CleanupWork = { ...(redis && { redis }), ...(mqtt && { mqtt }), ...(r2 && { r2 }) };
+      const nextAt = Math.min(...Object.values(cleanup).map(step => step.dueAt));
+      await tx.auditLog.update({ where: { id }, data: { details: {
+        deletedServerId: details.deletedServerId ?? serverId, deletedServerOwnerId: details.deletedServerOwnerId,
+        ...(Number.isFinite(nextAt) && { cleanup, cleanupNextAt: nextAt }),
+      } } });
+      return true;
+    }, { timeout: 12_000 });
+  }
+
   async renew(userId: string, id: string) {
     return this.db.$transaction(async (tx) => this.registration(tx, await this.lock(tx, id, userId)));
   }
@@ -351,7 +517,7 @@ export class FleetService implements OnModuleDestroy {
       const { task, created } = await this.queueTask(tx, server, agent.id, action, 'USER');
       return { task: publicTask(task), hash: agent.token_hash, agentId: agent.id, created };
     });
-    if (created) await Promise.all([this.state.signal(hash), this.mqtt.publish(agentId)]);
+    if (created) await Promise.all([this.signalAgent(id, hash), this.mqtt.publish(agentId)]);
     return task;
   }
 
@@ -399,7 +565,7 @@ export class FleetService implements OnModuleDestroy {
       await this.audit(tx, locked, auditAction, 'USER', task.id, task.id);
       return { task, created: true };
     }, { timeout: 8000 });
-    if (created) await Promise.all([this.state.signal(active.token_hash), this.mqtt.publish(active.id)]);
+    if (created) await Promise.all([this.signalAgent(id, active.token_hash), this.mqtt.publish(active.id)]);
     return publicTask(task);
   }
 
@@ -416,32 +582,36 @@ export class FleetService implements OnModuleDestroy {
     if (!agent || agent.status !== 'ACTIVE' || !agent.fileTransferAvailable || agent.connectionStatus === 'OFFLINE') {
       throw apiError(409, 'AGENT_UNAVAILABLE', 'Agent chưa sẵn sàng để tải lên.');
     }
-    const id = randomUUID();
-    const scope = { id, server_id: serverId, requested_by: userId };
-    const key = r2Object(serverId, id);
-    if (!await this.files.reserveUpload(scope, this.transferSlots, this.transferSeconds)) {
-      throw apiError(429, 'FILE_QUEUE_BUSY', 'Đã đạt giới hạn phiên tải lên đồng thời của VPS.');
-    }
-    let uploadId: string | undefined;
-    try {
-      if (input.size === 0) await r2.empty(key);
-      else {
-        uploadId = (await r2.begin(key)).UploadId;
-        if (!uploadId) throw transferUnavailable();
+    return this.db.$transaction(async tx => {
+      const server = await this.lock(tx, serverId, userId);
+      if (server.status === 'DISABLED') throw apiError(409, 'AGENT_UNAVAILABLE', 'Agent chưa sẵn sàng để tải lên.');
+      const id = randomUUID();
+      const scope = { id, server_id: server.id, requested_by: server.user_id };
+      const key = r2Object(server.id, id);
+      if (!await this.files.reserveUpload(scope, this.transferSlots, this.transferSeconds)) {
+        throw apiError(429, 'FILE_QUEUE_BUSY', 'Đã đạt giới hạn phiên tải lên đồng thời của VPS.');
       }
-      await this.files.put(scope, 'upload', { ...input, key, uploadId }, this.transferSeconds);
-    } catch {
-      if (uploadId) await r2.abort(key, uploadId).catch(() => undefined);
-      else if (input.size === 0) await r2.delete(key).catch(() => undefined);
-      await this.files.releaseUpload(scope).catch(() => undefined);
-      throw transferUnavailable();
-    }
-    return { id, partSize: transferPartBytes };
+      let uploadId: string | undefined;
+      try {
+        if (input.size === 0) await r2.empty(key);
+        else {
+          uploadId = (await r2.begin(key)).UploadId;
+          if (!uploadId) throw transferUnavailable();
+        }
+        await this.files.put(scope, 'upload', { ...input, key, uploadId }, this.transferSeconds);
+      } catch {
+        if (uploadId) await r2.abort(key, uploadId).catch(() => undefined);
+        else if (input.size === 0) await r2.delete(key).catch(() => undefined);
+        await this.files.releaseUpload(scope).catch(() => undefined);
+        throw transferUnavailable();
+      }
+      return { id, partSize: transferPartBytes };
+    }, { timeout: 30_000 });
   }
 
-  private async uploadGrant(userId: string, serverId: string, id: string) {
-    await this.owned(this.db, userId, serverId);
-    const scope = { id, server_id: serverId, requested_by: userId };
+  private async uploadGrant(userId: string, serverId: string, id: string, tx?: Tx) {
+    const server = tx ? await this.lock(tx, serverId, userId) : await this.owned(this.db, userId, serverId);
+    const scope = { id, server_id: server.id, requested_by: server.user_id };
     const grant = await this.files.get(scope, 'upload') as UploadGrant | null;
     if (!grant) throw apiError(404, 'FILE_TRANSFER_EXPIRED', 'Phiên tải lên hết hạn hoặc không tồn tại.');
     return { scope, grant };
@@ -449,19 +619,28 @@ export class FleetService implements OnModuleDestroy {
 
   async uploadPart(userId: string, serverId: string, id: string, part: number) {
     const r2 = this.storage();
-    const { grant } = await this.uploadGrant(userId, serverId, id);
-    const remaining = grant.size - (part - 1) * transferPartBytes;
-    if (!grant.uploadId || grant.taskId || part < 1 || remaining <= 0) {
-      throw apiError(409, 'FILE_TRANSFER_PART_INVALID', 'Phần tải lên không hợp lệ.');
-    }
-    return { url: await r2.partURL(grant.key, grant.uploadId, part, Math.min(remaining, transferPartBytes)) };
+    return this.db.$transaction(async tx => {
+      const { grant } = await this.uploadGrant(userId, serverId, id, tx);
+      const remaining = grant.size - (part - 1) * transferPartBytes;
+      if (!grant.uploadId || grant.taskId || part < 1 || remaining <= 0) {
+        throw apiError(409, 'FILE_TRANSFER_PART_INVALID', 'Phần tải lên không hợp lệ.');
+      }
+      return { url: await r2.partURL(grant.key, grant.uploadId, part, Math.min(remaining, transferPartBytes)) };
+    });
+  }
+
+  private lockUpload(scope: { id: string; server_id: string; requested_by: string }) {
+    return this.db.$transaction(async tx => {
+      if (!await this.lockServerRow(tx, scope.server_id, scope.requested_by)) throw missing();
+      if (!await this.files.lockUpload(scope)) throw apiError(409, 'FILE_TRANSFER_BUSY', 'Phiên tải lên đang được xử lý.');
+    });
   }
 
   async finishUpload(userId: string, serverId: string, id: string) {
     const r2 = this.storage();
     const { scope, grant: initial } = await this.uploadGrant(userId, serverId, id);
     if (initial.taskId) return { id: initial.taskId };
-    if (!await this.files.lockUpload(scope)) throw apiError(409, 'FILE_TRANSFER_BUSY', 'Phiên tải lên đang được xử lý.');
+    await this.lockUpload(scope);
     const { grant } = await this.uploadGrant(userId, serverId, id);
     if (grant.taskId) return { id: grant.taskId };
     const readable = await r2.head(grant.key).catch((error: { $metadata?: { httpStatusCode?: number } }) => {
@@ -474,23 +653,29 @@ export class FleetService implements OnModuleDestroy {
         part.PartNumber !== index + 1 || !part.ETag || part.Size !== Math.min(transferPartBytes, grant.size - index * transferPartBytes))) {
         throw apiError(409, 'FILE_TRANSFER_INCOMPLETE', 'Phiên tải lên còn thiếu dữ liệu.');
       }
-      await r2.complete(grant.key, grant.uploadId, parts.map(part => ({ PartNumber: part.PartNumber!, ETag: part.ETag! })))
-        .catch(() => { throw transferUnavailable(); });
+      await this.db.$transaction(async tx => {
+        if (!await this.lockServerRow(tx, serverId, userId)) throw missing();
+        await r2.complete(grant.key, grant.uploadId!, parts.map(part => ({ PartNumber: part.PartNumber!, ETag: part.ETag! })))
+          .catch(() => { throw transferUnavailable(); });
+      }, { timeout: 12_000 });
     }
     const info = readable ?? await r2.head(grant.key).catch(() => { throw transferUnavailable(); });
     if (info.ContentLength !== grant.size) throw apiError(409, 'FILE_CHECKSUM_MISMATCH', 'Kích thước tệp trên R2 không khớp.');
     const task = await this.enqueueFileTask(userId, serverId, { action: 'FILE_IMPORT_R2', input: {}, requestId: id }, {
       root: grant.root, path: grant.path, key: grant.key, size: grant.size, checksum: grant.checksum, conflict: grant.conflict,
     });
-    await this.files.put(scope, 'upload', { ...grant, taskId: task.id });
-    await this.files.releaseUpload(scope).catch(() => undefined);
+    await this.db.$transaction(async tx => {
+      if (!await this.lockServerRow(tx, serverId, userId)) throw missing();
+      await this.files.put(scope, 'upload', { ...grant, taskId: task.id });
+      await this.files.releaseUpload(scope).catch(() => undefined);
+    }, { timeout: 8000 });
     return { id: task.id };
   }
 
   async cancelUpload(userId: string, serverId: string, id: string) {
     const r2 = this.storage();
     const { scope } = await this.uploadGrant(userId, serverId, id);
-    if (!await this.files.lockUpload(scope)) throw apiError(409, 'FILE_TRANSFER_BUSY', 'Phiên tải lên đang được xử lý.');
+    await this.lockUpload(scope);
     const { grant } = await this.uploadGrant(userId, serverId, id);
     if (grant.taskId || await this.db.agent_tasks.findUnique({ where: { server_id_idempotency_key: { server_id: serverId, idempotency_key: `file:${id}` } } })) {
       throw apiError(409, 'FILE_TRANSFER_BUSY', 'Agent đã được giao tác vụ ghi tệp.');
@@ -509,7 +694,7 @@ export class FleetService implements OnModuleDestroy {
     const input = checkedDownload(request.input);
     const filename = typeof input.path === 'string' ? input.path.split('/').at(-1)! : 'vpshub-download.zip';
     return this.enqueueFileTask(userId, serverId, { action: 'FILE_EXPORT_R2', input: {}, requestId: request.requestId },
-      { ...input, key: r2Object(serverId, request.requestId), filename });
+      { ...input, key: r2Object(serverId.toLowerCase(), request.requestId), filename });
   }
 
   async fileTask(userId: string, serverId: string, taskId: string, docker = false) {
@@ -554,11 +739,14 @@ export class FleetService implements OnModuleDestroy {
   }
 
   async fileControl(identity: AgentIdentity, id: string, leaseToken: string, progress?: unknown[]) {
-    const task = await this.db.agent_tasks.findFirst({ where: { id, server_id: identity.server_id, agent_id: identity.id,
-      lease_token: leaseToken, status: 'RUNNING', lease_expires_at: { gt: new Date() } } });
-    if (!task || !cancellableTask(task.action) || progress !== undefined && !dockerAction(task.action)) throw invalidLease();
-    if (progress !== undefined) await this.files.put(task, 'progress', { progress: checkedDockerProgress(progress) });
-    return { cancel: await this.files.isCancellationRequested(task) };
+    return this.db.$transaction(async tx => {
+      await this.current(tx, identity);
+      const task = await tx.agent_tasks.findFirst({ where: { id, server_id: identity.server_id, agent_id: identity.id,
+        lease_token: leaseToken, status: 'RUNNING', lease_expires_at: { gt: new Date() } } });
+      if (!task || !cancellableTask(task.action) || progress !== undefined && !dockerAction(task.action)) throw invalidLease();
+      if (progress !== undefined) await this.files.put(task, 'progress', { progress: checkedDockerProgress(progress) });
+      return { cancel: await this.files.isCancellationRequested(task) };
+    }, { timeout: 8000 });
   }
 
   async fileResult(identity: AgentIdentity, id: string, input: FileResultDto) {
@@ -656,7 +844,7 @@ export class FleetService implements OnModuleDestroy {
     });
     if (!candidate) throw invalidToken();
     const registered = await this.db.$transaction(async (tx) => {
-      const server = await this.lock(tx, candidate.server_id);
+      const server = await this.lock(tx, candidate.server_id, undefined, invalidToken);
       if (server.status === 'DISABLED') throw invalidToken();
       const now = new Date();
       const claimed = await tx.agent_registration_tokens.updateMany({
@@ -681,7 +869,7 @@ export class FleetService implements OnModuleDestroy {
       return { agentId: agent.id, serverId: server.id, credential,
         pollIntervalSeconds: this.state.enabled ? this.state.idleSeconds : agent.poll_interval };
     });
-    await this.state.signal(hashToken(registered.credential));
+    await this.signalAgent(registered.serverId, hashToken(registered.credential));
     return registered;
   }
 
@@ -740,7 +928,7 @@ export class FleetService implements OnModuleDestroy {
       }
       return this.queueTask(tx, server, agent.id, 'SYSTEM_INFO', 'AGENT');
     });
-    if (queued.created) await this.state.signal(hash);
+    if (queued.created) await this.signalAgent(identity.server_id, hash);
     return { ok: true };
   }
 

@@ -33,7 +33,8 @@ import {
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isAxiosError } from 'axios';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { DeleteServerDialog } from '../components/delete-server-dialog';
 import { EditServerModal } from '../components/edit-server-modal';
 import { EmptyState } from '../components/empty-state';
 import { EnrollmentModal } from '../components/enrollment-modal';
@@ -41,6 +42,7 @@ import { FileManagerPanel } from '../components/file-manager-panel';
 import { AgentInstructionDialog, CopyButton, ReleaseNotesLink, type AgentInstruction } from '../components/agent-version';
 import { AgentPermissionCard } from '../components/agent-permissions';
 import { ServerStatusBadge, TaskStatusBadge } from '../components/server-status-badge';
+import { ServerActionsMenu } from '../components/server-actions-menu';
 import { ServerNetwork, ServerSystemInfo } from '../components/server-system-info';
 import { SnapshotTime } from '../components/snapshot-time';
 import { useTaskRunner } from '../features/servers/use-task-runner';
@@ -77,9 +79,11 @@ export function ServerDetailPage() {
 
 function ServerDetail({ id }: { id: string }) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [editOpen, setEditOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [enrollment, setEnrollment] = useState<EnrollmentInfo | null>(null);
   const [confirmAction, setConfirmAction] = useState<'revoke' | 'disable' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -275,6 +279,9 @@ function ServerDetail({ id }: { id: string }) {
             <Edit3 className="h-3.5 w-3.5" />
             <span>Sửa</span>
           </button>
+          <ServerActionsMenu name={server.name} onEdit={() => setEditOpen(true)}
+            onDisable={server.status !== 'DISABLED' ? () => setConfirmAction('disable') : undefined}
+            onDelete={() => setDeleteOpen(true)} />
 
           <button
             type="button"
@@ -825,6 +832,8 @@ function ServerDetail({ id }: { id: string }) {
       {agent && instructions && <AgentInstructionDialog agent={agent} mode={instructions} onClose={() => setInstructions(null)} />}
 
       {editOpen && <EditServerModal server={server} onClose={() => setEditOpen(false)} />}
+      {deleteOpen && <DeleteServerDialog server={server} onClose={() => setDeleteOpen(false)}
+        onDeleted={() => navigate('/servers', { replace: true, state: { deletedServer: server.name } })} />}
 
       {enrollment && (
         <EnrollmentModal

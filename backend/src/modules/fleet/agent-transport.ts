@@ -1,5 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { RedisUnavailable } from '../../common/utils/redis-rest';
 import { AgentState } from './agent-state';
 import { FleetService, inactiveAgent } from './fleet.service';
 
@@ -16,15 +15,16 @@ export class AgentTransport implements AgentPollingTransport {
   constructor(private readonly fleet: FleetService, private readonly state: AgentState) {}
 
   async heartbeat(hash: string, version?: string) {
-    if (!this.state.enabled) return this.fleet.heartbeat(await this.fleet.authenticateHash(hash), version);
+    // Redis can keep an old entry if cleanup is interrupted. Only PostgreSQL can authorize a request.
+    const identity = await this.fleet.authenticateHash(hash);
+    if (!this.state.enabled) return this.fleet.heartbeat(identity, version);
 
     const verifiedAt = Date.now();
     const cached = await this.state.tick(hash, false);
     if (cached.revoked) throw inactiveAgent();
     if (!cached.identity || (version && version !== cached.identity.version)) {
-      const identity = await this.fleet.authenticateHash(hash);
       if (version && version !== identity.version) await this.fleet.heartbeat(identity, version);
-      if (!await this.state.remember(hash, { ...identity, version: version ?? identity.version }, verifiedAt, false)) {
+      if (!await this.fleet.rememberAgent(hash, { ...identity, version: version ?? identity.version }, verifiedAt, false)) {
         throw inactiveAgent();
       }
     }
@@ -32,8 +32,9 @@ export class AgentTransport implements AgentPollingTransport {
   }
 
   async poll(hash: string, version?: string) {
+    const identity = await this.fleet.authenticateHash(hash);
     if (!this.state.enabled) {
-      const { task, busy, pollIntervalSeconds } = await this.fleet.poll(await this.fleet.authenticateHash(hash), version);
+      const { task, busy, pollIntervalSeconds } = await this.fleet.poll(identity, version);
       return { task, pollIntervalSeconds, nextPollAfterSeconds: pollIntervalSeconds, mode: busy ? 'BUSY' : 'IDLE' } as const;
     }
 
@@ -45,16 +46,14 @@ export class AgentTransport implements AgentPollingTransport {
     }
 
     const revalidate = !cached.identity || cached.due || (version && version !== cached.identity.version);
-    const identity = revalidate ? await this.fleet.authenticateHash(hash) : cached.identity;
-    if (!identity) throw new RedisUnavailable();
-    if (revalidate && !await this.state.remember(hash, identity, verifiedAt, true)) throw inactiveAgent();
+    if (revalidate && !await this.fleet.rememberAgent(hash, identity, verifiedAt, true)) throw inactiveAgent();
 
     const result = await this.fleet.poll(identity, version, false, hash);
     if (version && version !== identity.version) {
-      if (!await this.state.remember(hash, { ...identity, version }, verifiedAt, true)) throw inactiveAgent();
+      if (!await this.fleet.rememberAgent(hash, { ...identity, version }, verifiedAt, true)) throw inactiveAgent();
     }
     if (!result.busy) await this.state.clear(hash, cached.pending);
-    if (result.busy && !cached.pending) await this.state.signal(hash);
+    if (result.busy && !cached.pending) await this.fleet.signalAgent(identity.server_id, hash);
     return this.reply(result.task, result.busy ? 'BUSY' : cached.active || cached.pending ? 'ACTIVE' : 'IDLE');
   }
 
